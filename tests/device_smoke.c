@@ -163,7 +163,7 @@ int main(int argc, char **argv)
         double ms = ((t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6) / 400.0;
         printf("  %-8s avg %.3f ms per 128-frame block%s\n", modes[m], ms, nonzero ? "" : "  (SILENT)");
         CHECK(nonzero);
-        CHECK(ms < 2.0);                                           /* inside the ~2.3 ms SPI budget */
+        CHECK(ms < 2.0);                                           /* the average; the Move's SPI transfer leaves ~1.0 ms a block (docs/device.md) */
     }
 
     /* Heaviest new paths on real hardware: Robot with ensemble + band panning,
@@ -267,7 +267,7 @@ int main(int argc, char **argv)
                    20.0 * log10(hi + 1e-9), 20.0 * log10(lo + 1e-9), 20.0 * log10(peak / 32768.0 + 1e-9), ms);
             CHECK(hi > 0.005);                                             /* audible with nothing routed in */
             CHECK(hi > 4.0 * lo);                                          /* a groove: hits and gaps */
-            CHECK(peak <= 16236);                                          /* TINYVOICE_OUTPUT_HEADROOM x 32768 */
+            CHECK(peak <= 29207);                                          /* VT_OUTPUT_CEIL (-1 dBFS) x 32768: the output limiter */
             CHECK(ms < 2.0);
         }
         /* The Showcase Tour: a whole 8-bar loop (16 s at 120 bpm), the ghost hands moving Vowel, Tract, Peak, Choir and Mix/Drv.
@@ -318,7 +318,7 @@ int main(int argc, char **argv)
             }
             printf("   peak %.1f dBFS, %.3f ms/block\n", 20.0 * log10(peak / 32768.0 + 1e-9), ms);
             CHECK(!quiet_bar);
-            CHECK(peak <= 16236);
+            CHECK(peak <= 29207);                                          /* VT_OUTPUT_CEIL x 32768 */
             CHECK(ms < 2.0);
             printf("  ghost hands on the screen, %d polls: vowel %.2f..%.2f  tract %.2f..%.2f  peak %.2f..%.2f  choir %.2f..%.2f  mix/drv %.2f..%.2f\n", polls,
                    lo_v[0], hi_v[0], lo_v[1], hi_v[1], lo_v[2], hi_v[2], lo_v[3], hi_v[3], lo_v[4], hi_v[4]);
@@ -480,7 +480,37 @@ int main(int argc, char **argv)
         run_audio(api, inst, 150.0, 500, &nonzero, &bad);
         clock_gettime(CLOCK_MONOTONIC, &t1);
         const double ms = ((t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6) / 500.0;
-        printf("  Mangler, 16 voices Formant: %.3f ms per 128-frame block (the block is 2.9 ms; the host allows ~2.3)\n", ms);
+        printf("  Mangler, 16 voices Formant: %.3f ms per 128-frame block (the block is 2.9 ms; ~1.0 ms of it is ours)\n", ms);
+        CHECK(!bad && ms < 1.2);
+    }
+    {   /* Spectral: its shipped Default bank (every preset loads and runs) and what the heaviest setting costs on this CPU
+         * (Unison, 4 voices, Resolution 100 %) */
+        char cnt[16], name[64];
+        struct timespec t0, t1;
+        api->set_param(inst, "engine", "Spectral");
+        api->set_param(inst, "rs_bank", "Default");
+        api->get_param(inst, "rs_preset_count", cnt, sizeof cnt);
+        printf("  Spectral Default bank: %s presets\n", cnt);
+        CHECK(atoi(cnt) == 20);
+        for (int k = 0; k < atoi(cnt); k++) {
+            char idx[16];
+            snprintf(idx, sizeof idx, "%d", k);
+            api->set_param(inst, "rs_preset", idx);
+            api->get_param(inst, "engine", name, sizeof name);
+            CHECK(strcmp(name, "Spectral") == 0);
+            run_audio(api, inst, 220.0, 60, &nonzero, &bad);
+            CHECK(!bad);
+        }
+        api->set_param(inst, "rs_preset", "0");
+        api->set_param(inst, "sp_character", "Unison"); api->set_param(inst, "sp_harmony", "7th");
+        api->set_param(inst, "sp_resolution", "1"); api->set_param(inst, "sp_color", "1"); api->set_param(inst, "sp_detune", "1");
+        api->set_param(inst, "sp_freeze", "Off");
+        run_audio(api, inst, 150.0, 100, &nonzero, &bad);
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        run_audio(api, inst, 150.0, 500, &nonzero, &bad);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        const double ms = ((t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6) / 500.0;
+        printf("  Spectral, Unison x 4 voices, Resolution 100 %%: %.3f ms per 128-frame block (the block is 2.9 ms; ~1.0 ms of it is ours)\n", ms);
         CHECK(!bad && ms < 1.2);
     }
     {   /* your own banks, on the Move's real folders: add a preset to a new bank, see it listed, load it, delete the bank */

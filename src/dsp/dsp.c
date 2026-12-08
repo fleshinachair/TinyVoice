@@ -23,6 +23,7 @@
 #include "presets.h"
 #include "hm.h"
 #include "mangle.h"
+#include "spectral.h"
 #include "rsbank.h"
 #include "vt_floor.h"
 #include "module_meta.h"   /* generated: chain_params / ui_hierarchy JSON */
@@ -65,6 +66,21 @@
 #define SG_THR         0.00794f /* -42 dBFS RMS */
 #define SG_DEPTH       0.01f    /* closed: -40 dB */
 #define SG_HOLD_SEC    0.05f    /* stays open this long below the threshold */
+/* Resynth, Mangler and Spectral (the Mic Gate knob): once open, the gate holds while the voice stays within 9 dB under
+ * the threshold (for up to 1 s after it was last over it, so a noisy room cannot latch it open), and 200 ms past that.
+ * A single threshold chopped soft notes and syllable tails mid-phrase. */
+#define SG_STAY_RATIO  0.126f   /* -9 dB, in mean square */
+#define SG_STAY_SEC    1.0f
+#define SG_HOLD_ENG    0.2f
+/* The gate tail (Resynth, Mangler): a mic with its own noise gate cut sung notes to a bit or two of noise in under 50 ms
+ * (the Move, 2026-12-08). Falling into near-silence that fast, the input carries on as a loop of its last few clean
+ * periods, fading at the release rate (Spectral has the same release on its envelope, spectral.c). */
+#define TL_N          4096      /* input history, samples (power of two) */
+#define TL_XF         32        /* the loop's crossfade */
+#define TL_LOOP_MAX   1024      /* the loop: whole periods, about 512 samples */
+#define TL_DROP       0.063f    /* a fall to 12 dB under the last clean level ... */
+#define TL_FLOOR      3.2e-6f   /* ... and under -55 dBFS (mean square) starts the tail */
+#define TL_RELEASE_DB_S 240.0f  /* 60 dB in 250 ms */
 #define SG_ATTACK_SEC  0.002f
 #define SG_RELEASE_SEC 0.06f
 
@@ -89,7 +105,7 @@ static const char *const k_gate_opts[VT_GATE_OPTS] = {
     "-30 dB", "-27 dB", "-24 dB", "-21 dB", "-18 dB", "-15 dB", "-12 dB", "-9 dB", "-6 dB", "-3 dB", "0 dB",
 };
 static const char *const k_onoff_opts[] = {"Off", "On"};
-static const char *const k_engine_opts[] = {"Vocoder", "Synth Voice", "Resynth", "Mangler"};   /* "Synth Voice" was "VoiceFX": a saved set's old name still loads (dsp_set_param) */
+static const char *const k_engine_opts[] = {"Vocoder", "Synth Voice", "Resynth", "Mangler", "Spectral"};   /* "Synth Voice" was "VoiceFX": a saved set's old name still loads (dsp_set_param) */
 /* Resynth's enum option lists, named after their hm_params.h macro (the table below pastes the name) */
 static const char *const k_hm_HM_OPTS_OFFON[] = {HM_OPTS_OFFON};
 static const char *const k_hm_HM_OPTS_LAT[]   = {HM_OPTS_LAT};
@@ -109,6 +125,12 @@ static const char *const k_mg_shift_opts[]  = {"Granular", "Formant", "Vocode"};
 static const char *const k_mg_notes_opts[]  = {"Normal", "Pads", "Chord"};
 static const char *const k_mg_chord_opts[]  = {"1", "2", "3", "4", "5", "6", "7", "8"};
 static const char *const k_mg_spread_opts[] = {"Spread", "Jitter"};
+/* Spectral's enum option lists (spectral.h's orders) */
+static const char *const k_sp_char_opts[] = {"Unison", "Choral", "Contour", "Oracle", "Poly-Sync", "Pulsar", "Harmonic",
+                                              "Vocoid", "Droid", "Mecha", "Corrupt", "Static", "Liquid", "Alloy", "Data"};
+static const char *const k_sp_harm_opts[] = {"Off", "Octave", "5th", "Oct+5th", "Maj Triad", "Min Triad", "7th", "MIDI Pads", "Preset"};
+static const char *const k_sp_freeze_opts[] = {"Off", "Hold", "1/4", "1/8", "1/16", "1/2", "1/1"};
+static const char *const k_sp_scale_opts[] = {"Chromatic", "Major", "Minor", "Pentatonic", "Dorian"};
 #define MG_CHORDS_STR 384                 /* "mg_chords" text: 8 slots x 8 notes x 4 chars + separators */
 static const char *const k_freeze_rec_opts[] = {"Off", "Rec"};      /* Freeze's Rec control (freeze.h) */
 static const char *const k_freeze_save_opts[] = {"Off", "Save", "Saved", "Failed"};   /* Looper Save: the DSP moves it to Saved / Failed, then back to Off */
@@ -191,6 +213,26 @@ static const vt_param_def k_params[VT_P_COUNT] = {
     [VT_P_MG_FREQ]    = FLOAT_DEF("mg_freq",     20.0f, 20000.0f, 1000.0f),
     [VT_P_MG_WIDTH]   = FLOAT_DEF("mg_width",     0.1f,  10.0f,   10.0f),
     [VT_P_MG_VOLUME]  = FLOAT_DEF("mg_volume",  -24.0f,  12.0f,    0.0f),
+    /* Spectral (defaults: the reference's own start, voice 1 at the sung pitch) */
+    [VT_P_SP_CHAR]    = ENUM_DEF("sp_character", k_sp_char_opts,   SP_UNISON),
+    [VT_P_SP_SHAPE]   = FLOAT_DEF("sp_shape",       0.0f,  1.0f,   0.0f),
+    [VT_P_SP_COLOR]   = FLOAT_DEF("sp_color",       0.0f,  1.0f,   0.5f),
+    [VT_P_SP_FORMANT] = FLOAT_DEF("sp_formant",   -24.0f, 24.0f,   0.0f),
+    [VT_P_SP_RES]     = FLOAT_DEF("sp_resolution",  0.0f,  1.0f,   1.0f),
+    [VT_P_SP_HARMONY] = ENUM_DEF("sp_harmony",   k_sp_harm_opts,   SP_HARM_OFF),
+    [VT_P_SP_FREEZE]  = ENUM_DEF("sp_freeze",    k_sp_freeze_opts, SP_FREEZE_OFF),
+    [VT_P_SP_MIX]     = FLOAT_DEF("sp_mix",         0.0f,  1.0f,   1.0f),
+    [VT_P_SP_ROOT]    = ENUM_DEF("sp_root",      k_root_opts,      0),
+    [VT_P_SP_SCALE]   = ENUM_DEF("sp_scale",     k_sp_scale_opts,  SP_SCALE_CHROMATIC),
+    [VT_P_SP_RETUNE]  = FLOAT_DEF("sp_retune",      0.0f,  1.0f,   1.0f),
+    [VT_P_SP_SPEED]   = FLOAT_DEF("sp_speed",       0.0f, 250.0f, 25.0f),
+    [VT_P_SP_TILT]    = FLOAT_DEF("sp_tilt",       -1.0f,  1.0f,   0.0f),
+    [VT_P_SP_BREATH]  = FLOAT_DEF("sp_breath",      0.0f,  1.0f,   1.0f),
+    [VT_P_SP_WIDTH]   = FLOAT_DEF("sp_width",       0.0f,  1.0f,   0.5f),
+    [VT_P_SP_DETUNE]  = FLOAT_DEF("sp_detune",      0.0f,  1.0f,   0.0f),
+    [VT_P_SP_PITCH]   = FLOAT_DEF("sp_pitch",     -24.0f, 24.0f,   0.0f),
+    [VT_P_SP_BLUR]    = FLOAT_DEF("sp_blur",        0.0f,  1.0f,   0.0f),
+    [VT_P_SP_VOLUME]  = FLOAT_DEF("sp_volume",    -24.0f, 12.0f,   0.0f),
     /* performance toggles: never saved in "state" */
     [VT_P_FREEZE]    = TOGGLE_DEF("freeze"),                             /* Loop: Off / On (plays the kept take) */
     [VT_P_FREEZE_REC] = TRANSIENT_ENUM_DEF("freeze_rec", k_freeze_rec_opts),   /* Rec: Off / Rec (records a new take) */
@@ -261,7 +303,16 @@ struct vt {
     int   demo_mg_snap, demo_mg_step;       /* Mangler's Demo: a snapshot is held / the step last loaded */
     float demo_mg_p[VT_P_MG_LAST - VT_P_MG_FIRST + 1];
     char  demo_mg_chords[MG_CHORDS_STR];
+    int   demo_sp_snap, demo_sp_step;       /* Spectral's Demo: the same */
+    sp_pv sp_pvoice[SP_VOICES], demo_sp_pvoice[SP_VOICES];    /* Spectral's Harmony = Preset voices ("sp_voices") */
+    int   sp_npv, demo_sp_npv;
+    float sp_eq[SP_EQ_BANDS], demo_sp_eq[SP_EQ_BANDS];        /* a preset's EQ ("sp_eq") */
+    sp_mod sp_mv, demo_sp_mv;                                  /* a preset's movement ("sp_mod") */
+    char  sp_mod_txt[SP_MOD_STR];                              /* scratch: "sp_mod" out of a state */
+    float demo_sp_p[VT_P_SP_LAST - VT_P_SP_FIRST + 1];
     _Atomic(rsbank_t *) mg_bank;  /* Mangler's presets (dsp_set_mg_bank) */
+    sp_t sp;                    /* Spectral: the fifth (an LPC vocoder with a synth carrier, modelled on a reference) */
+    _Atomic(rsbank_t *) sp_bank;  /* Spectral's presets (dsp_set_sp_bank) */
     float hm_wt[VT_HM_WT_N];    /* the cycle a preset carried (hm_wt), used when Wave is Preset */
     int   hm_wt_valid;
     int   hm_wt_len;            /* the the reference table's own length before padding (the ":<len>" suffix), 0 = a full cycle */
@@ -283,11 +334,11 @@ struct vt {
     char  rs_bank_want[RSBANK_NAME];/* a bank to look up by name when a list is there (a restore; a list that changed; an engine switch) */
     _Atomic unsigned bank_gen;      /* bumped when a list is swapped (dsp_swap_*) */
     _Atomic int ren_state;          /* a rename hint (dsp_bank_renamed): 0 none, 1 being written, 2 ready */
-    int   ren_mg;
+    int   ren_mg;               /* the renamed bank's engine (VT_BANK_*) */
     char  ren_old[RSBANK_NAME], ren_new[RSBANK_NAME];
     unsigned bank_seen;
     char  demo_rs_name[RSBANK_NAME];
-    int   hold_skip;            /* inside a preset load with Hold Scale on: hm_key / hm_scale / hm_mask are left alone */
+    int   hold_skip;            /* inside a preset load with Hold Scale on: hm_key / hm_scale / hm_mask, sp_root / sp_scale are left alone */
     int   hm_held[VT_MAX_VOICES], hm_nheld;   /* pads the engine holds (MIDI mode), oldest first */
     _Atomic(demo_pcm_t *) demo_pcm;   /* the recorded Demo phrase, published once by the loader thread */
     double demo_pos;            /* its playback position, source samples */
@@ -301,10 +352,16 @@ struct vt {
     int   disp_on;
     double demo_time;           /* seconds since Demo was switched on */
     float in_env, agc_goal, agc_gain;   /* Auto input AGC */
+    vt_lim_t out_lim;                   /* the output limiter (VT_OUTPUT_BOOST into VT_OUTPUT_CEIL) */
     float k_agc_att, k_agc_rel, k_agc_gain;
     /* Auto silence gate (freezes the AGC and expands pauses down) */
     float sg_ms, sg_gain, k_sg_env_a, k_sg_env_r, k_sg_att, k_sg_rel;   /* sg_ms: mean square, 10 ms */
-    int   sg_open, sg_hold, sg_hold_n;
+    int   sg_open, sg_hold, sg_hold_n, sg_hold_eng, sg_stay, sg_stay_n;
+    /* the gate tail (gate_tail) */
+    float tl_h[TL_N], tl_loop[TL_LOOP_MAX + TL_XF];
+    unsigned tl_w, tl_good;
+    float tl_fast, tl_ref, tl_good_ms, tl_T, tl_g, tl_out, tl_seg_ms, tl_k_fast, tl_k_ref, tl_k_rel, tl_k_out;
+    int   tl_on, tl_L, tl_p;
     /* `diag` readout (get_param only): input and output levels, held over
      * ~1 s, and how often the voice gate was open. Updated per block. */
     float dg_in_pk, dg_in_min, dg_out_pk, dg_open, dg_ropen, dg_out_ms;
@@ -387,10 +444,14 @@ vt_t *dsp_init(int sample_rate)
     hm_init(&vt->hm, (float)vt->sample_rate);
     mg_init(&vt->mg, (float)vt->sample_rate);
     mg_default_chords(&vt->mg);
+    sp_init(&vt->sp, (float)vt->sample_rate);
+    sp_set_autolevel(&vt->sp, 1);                  /* level with the other engines (the bare engine, sp_init, has it off) */
     vt->demo_mg_step = -1;
+    vt->demo_sp_step = -1;
     vt->hm_wave_set = -1;
     atomic_init(&vt->rs_bank, NULL);
     atomic_init(&vt->mg_bank, NULL);
+    atomic_init(&vt->sp_bank, NULL);
     atomic_init(&vt->demo_pcm, NULL);
     atomic_init(&vt->bank_gen, 0u);
     atomic_init(&vt->ren_state, 0);
@@ -407,6 +468,7 @@ vt_t *dsp_init(int sample_rate)
     vt->bpm = 120.0f;
     vt->beat = -1.0;
     vt->agc_goal = vt->agc_gain = 1.0f;
+    vt_lim_init(&vt->out_lim, VT_OUTPUT_LOOKAHEAD, 1.0f - expf(-1.0f / (0.150f * (float)vt->sample_rate)));
     vt->k_agc_att  = 1.0f - expf(-1.0f / (0.010f * (float)vt->sample_rate));
     vt->k_agc_rel  = 1.0f - expf(-1.0f / (1.000f * (float)vt->sample_rate));
     vt->k_agc_gain = 1.0f - expf(-1.0f / (0.050f * (float)vt->sample_rate));
@@ -416,6 +478,12 @@ vt_t *dsp_init(int sample_rate)
     vt->k_sg_att   = 1.0f - expf(-1.0f / (SG_ATTACK_SEC * (float)vt->sample_rate));
     vt->k_sg_rel   = 1.0f - expf(-1.0f / (SG_RELEASE_SEC * (float)vt->sample_rate));
     vt->sg_hold_n  = (int)(SG_HOLD_SEC * (float)vt->sample_rate);
+    vt->sg_hold_eng = (int)(SG_HOLD_ENG * (float)vt->sample_rate);
+    vt->sg_stay_n  = (int)(SG_STAY_SEC * (float)vt->sample_rate);
+    vt->tl_k_fast = 1.0f - expf(-1.0f / (0.003f * (float)vt->sample_rate));
+    vt->tl_k_ref  = 1.0f - expf(-1.0f / (0.030f * (float)vt->sample_rate));
+    vt->tl_k_rel  = powf(10.0f, -TL_RELEASE_DB_S / 20.0f / (float)vt->sample_rate);
+    vt->tl_k_out  = 1.0f - expf(-1.0f / (0.010f * (float)vt->sample_rate));
     vt->sg_gain = 1.0f;
     vt->sg_open = 1;
     return vt;
@@ -426,6 +494,7 @@ void dsp_cleanup(vt_t *vt)
     if (!vt) return;
     rsbank_free(atomic_load_explicit(&vt->rs_bank, memory_order_acquire));
     rsbank_free(atomic_load_explicit(&vt->mg_bank, memory_order_acquire));
+    rsbank_free(atomic_load_explicit(&vt->sp_bank, memory_order_acquire));
     demo_pcm_free(atomic_load_explicit(&vt->demo_pcm, memory_order_acquire));
     VT_FREE(vt);
 }
@@ -444,6 +513,13 @@ int dsp_set_mg_bank(vt_t *vt, struct rsbank *bank)
     return atomic_compare_exchange_strong_explicit(&vt->mg_bank, &none, bank, memory_order_release, memory_order_relaxed) ? 0 : -1;
 }
 
+int dsp_set_sp_bank(vt_t *vt, struct rsbank *bank)
+{
+    rsbank_t *none = NULL;
+    if (!vt || !bank) return -1;
+    return atomic_compare_exchange_strong_explicit(&vt->sp_bank, &none, bank, memory_order_release, memory_order_relaxed) ? 0 : -1;
+}
+
 struct loopsave *dsp_loopsave(vt_t *vt)
 {
     return vt ? &vt->ls : NULL;
@@ -457,12 +533,12 @@ struct rsbank *dsp_swap_rs_bank(vt_t *vt, struct rsbank *bank)
     return old;
 }
 
-void dsp_bank_renamed(vt_t *vt, int mangler, const char *old_name, const char *new_name)
+void dsp_bank_renamed(vt_t *vt, int bank, const char *old_name, const char *new_name)
 {
     int none = 0;
     if (!vt || !old_name || !new_name) return;
     if (!atomic_compare_exchange_strong_explicit(&vt->ren_state, &none, 1, memory_order_acquire, memory_order_relaxed)) return;
-    vt->ren_mg = mangler != 0;
+    vt->ren_mg = bank;
     snprintf(vt->ren_old, sizeof vt->ren_old, "%s", old_name);
     snprintf(vt->ren_new, sizeof vt->ren_new, "%s", new_name);
     atomic_store_explicit(&vt->ren_state, 2, memory_order_release);
@@ -476,6 +552,14 @@ struct rsbank *dsp_swap_mg_bank(vt_t *vt, struct rsbank *bank)
     return old;
 }
 
+struct rsbank *dsp_swap_sp_bank(vt_t *vt, struct rsbank *bank)
+{
+    if (!vt) return NULL;
+    rsbank_t *old = atomic_exchange_explicit(&vt->sp_bank, bank, memory_order_acq_rel);
+    atomic_fetch_add_explicit(&vt->bank_gen, 1u, memory_order_release);
+    return old;
+}
+
 int dsp_set_demo_pcm(vt_t *vt, struct demo_pcm *pcm)
 {
     demo_pcm_t *none = NULL;
@@ -483,10 +567,19 @@ int dsp_set_demo_pcm(vt_t *vt, struct demo_pcm *pcm)
     return atomic_compare_exchange_strong_explicit(&vt->demo_pcm, &none, pcm, memory_order_release, memory_order_relaxed) ? 0 : -1;
 }
 
-/* The preset list the Presets page shows: Mangler's while the engine is Mangler, else Resynth's. */
+/* Which engine's bank the Presets page is on (VT_BANK_*): Mangler's or Spectral's while that engine runs, else Resynth's. */
+static int bank_engine(const vt_t *vt)
+{
+    const int e = (int)vt->p[VT_P_ENGINE];
+    return e == VT_ENGINE_MANGLER ? VT_BANK_MANGLER : e == VT_ENGINE_SPECTRAL ? VT_BANK_SPECTRAL : VT_BANK_RESYNTH;
+}
+
+/* The preset list the Presets page shows. */
 static const rsbank_t *rs_bank_of(vt_t *vt)
 {
-    return atomic_load_explicit((int)vt->p[VT_P_ENGINE] == VT_ENGINE_MANGLER ? &vt->mg_bank : &vt->rs_bank, memory_order_acquire);
+    const int b = bank_engine(vt);
+    return atomic_load_explicit(b == VT_BANK_MANGLER ? &vt->mg_bank : b == VT_BANK_SPECTRAL ? &vt->sp_bank : &vt->rs_bank,
+                                memory_order_acquire);
 }
 
 static int ieq(const char *a, const char *b);
@@ -526,7 +619,7 @@ static void rs_resolve(vt_t *vt)
     if (g != vt->bank_seen) {                  /* a list was swapped (a bank made, renamed, removed): keep the place by its name */
         vt->bank_seen = g;
         if (atomic_load_explicit(&vt->ren_state, memory_order_acquire) == 2) {      /* a rename: the page follows its bank */
-            if (vt->ren_mg == ((int)vt->p[VT_P_ENGINE] == VT_ENGINE_MANGLER) && ieq(vt->rs_bank_cur, vt->ren_old))
+            if (vt->ren_mg == bank_engine(vt) && ieq(vt->rs_bank_cur, vt->ren_old))
                 snprintf(vt->rs_bank_cur, sizeof vt->rs_bank_cur, "%s", vt->ren_new);
             atomic_store_explicit(&vt->ren_state, 0, memory_order_release);
         }
@@ -707,12 +800,18 @@ static int is_vox(int mode) { return mode == VT_MODE_DALEK || mode == VT_MODE_HA
 
 static int format_scope(vt_t *vt, char *buf, int buf_len)
 {
-    const int mode = (int)vt->p[VT_P_MODE];
+    /* Spectral serves its own mode number (the screen draws its envelope's 16 bars and its pitch) */
+    const int spec = (int)vt->p[VT_P_ENGINE] == VT_ENGINE_SPECTRAL;
+    const int mode = spec ? VT_MODE_SPECTRAL : (int)vt->p[VT_P_MODE];
     const float sr = (float)vt->sample_rate;
     float f0 = 0.0f, tgt = 0.0f, cents = 0.0f;
     int bands[VT_NUM_BANDS] = {0};
 
-    if (has_bands(mode)) {
+    if (spec) {
+        for (int i = 0; i < VT_NUM_BANDS; i++) bands[i] = (int)clampf(vt->viz_bands[i] * 255.0f, 0.0f, 255.0f);
+        f0 = vt->viz_f0;
+        tgt = vt->viz_target;
+    } else if (has_bands(mode)) {
         for (int i = 0; i < VT_NUM_BANDS; i++) bands[i] = (int)clampf(vt->viz_bands[i] * 255.0f, 0.0f, 255.0f);
     } else if (is_vox(mode) && mode != VT_MODE_HARMONY) {
         /* no tracker running: nothing pitched to show */
@@ -892,15 +991,27 @@ static int tour_moves(int id)
 #define RS_DEMO_N 5
 static const char *const k_rs_demo[RS_DEMO_N] = { "Tune - Hard Snap", "Voco - Saw Choir", "Harm - Fifth Above", "Synth - Bell Tone", "Fx - Dark Choir" };
 
-/* Load preset `i` of bank `bn` over Resynth's defaults (the Presets page, and the Demo tour). Hold Scale keeps
+/* Load preset `i` of bank `bn` over the engine's defaults (the Presets page, and the Demo tour). Hold Scale keeps
  * Key, Scale and Notes; Auto Level, Hold Scale, No Pad and Mic Gate are the player's and stay. */
 static void rs_load(vt_t *vt, const rsbank_t *bk, int bn, int i)
 {
     const int hold = (int)vt->p[VT_P_HM_HOLD] == 1;
-    if ((int)vt->p[VT_P_ENGINE] == VT_ENGINE_MANGLER) {                /* Mangler: nothing of the last preset carries over either */
-        for (int k = VT_P_MG_FIRST; k <= VT_P_MG_LAST; k++) vt->p[k] = k_params[k].def;
-        mg_default_chords(&vt->mg);
+    if ((int)vt->p[VT_P_ENGINE] == VT_ENGINE_MANGLER || (int)vt->p[VT_P_ENGINE] == VT_ENGINE_SPECTRAL) {
+        /* Mangler, Spectral: nothing of the last preset carries over either */
+        if ((int)vt->p[VT_P_ENGINE] == VT_ENGINE_MANGLER) {
+            for (int k = VT_P_MG_FIRST; k <= VT_P_MG_LAST; k++) vt->p[k] = k_params[k].def;
+            mg_default_chords(&vt->mg);
+        } else {
+            /* Hold Scale keeps Spectral's Root and Scale too (the converted Evoke presets all say C Minor) */
+            for (int k = VT_P_SP_FIRST; k <= VT_P_SP_LAST; k++)
+                if (!(hold && (k == VT_P_SP_ROOT || k == VT_P_SP_SCALE))) vt->p[k] = k_params[k].def;
+            vt->sp_npv = 0;
+            memset(vt->sp_eq, 0, sizeof vt->sp_eq);
+            sp_mod_parse("", &vt->sp_mv);
+            vt->hold_skip = hold && !strstr(bk->e[bn][i].state, "\"hm_scale_hold\":\"Off\"");
+        }
         apply_state(vt, bk->e[bn][i].state);
+        vt->hold_skip = 0;
         rs_set_bank(vt, bk, bn);
         snprintf(vt->rs_name, sizeof vt->rs_name, "%s", bk->e[bn][i].name);
         vt->rs_find = 0;
@@ -920,9 +1031,116 @@ static void rs_load(vt_t *vt, const rsbank_t *bk, int bn, int i)
     vt->rs_find = 0;
 }
 
+/* The gate tail: x, plus (after a fall into near-silence) a loop of the last clean periods fading at the release rate.
+ * T: the period the engine is tracking now (samples, 0 unvoiced). */
+static float gate_tail(vt_t *vt, float x, float T)
+{
+    vt->tl_h[vt->tl_w & (TL_N - 1)] = x;
+    const float p = x * x;
+    vt->tl_fast += (p - vt->tl_fast) * vt->tl_k_fast;
+    vt->tl_ref += (p - vt->tl_ref) * vt->tl_k_ref;
+    if (vt->tl_fast < 1e-20f) vt->tl_fast = 0.0f;
+    if (vt->tl_ref < 1e-20f) vt->tl_ref = 0.0f;
+    vt->tl_w++;
+    if (!vt->tl_on && T > 1.0f && T < 0.25f * (float)TL_N && vt->tl_ref > 1e-6f && vt->tl_fast > 0.25f * vt->tl_ref) {
+        vt->tl_good = vt->tl_w; vt->tl_T = T; vt->tl_good_ms = vt->tl_ref;            /* a clean, voiced moment */
+    }
+    if (!vt->tl_on && vt->tl_T > 0.0f && vt->tl_fast < TL_DROP * vt->tl_good_ms && vt->tl_fast < TL_FLOOR) {
+        const int k = vt->tl_T >= 512.0f ? 1 : (int)lroundf(512.0f / vt->tl_T);
+        int L = (int)lroundf((float)k * vt->tl_T);
+        if (L > TL_LOOP_MAX) L = (int)(vt->tl_T * (float)(TL_LOOP_MAX / (int)vt->tl_T));
+        const unsigned age = vt->tl_w - vt->tl_good;
+        if (L >= 16 && age + (unsigned)(L + TL_XF) < TL_N) {
+            const unsigned s0 = vt->tl_good - (unsigned)(L + TL_XF);
+            float ms = 0.0f;
+            for (int i = 0; i < L + TL_XF; i++) {
+                const float v = vt->tl_h[(s0 + (unsigned)i) & (TL_N - 1)];
+                vt->tl_loop[i] = v;
+                if (i >= TL_XF) ms += v * v;
+            }
+            ms /= (float)L;
+            if (ms > 1e-9f) {
+                vt->tl_on = 1; vt->tl_L = L; vt->tl_p = 0; vt->tl_out = 1.0f; vt->tl_seg_ms = ms;
+                /* at the clean level, less what the release has taken since */
+                vt->tl_g = clampf(sqrtf(vt->tl_good_ms / ms), 0.25f, 4.0f) * powf(vt->tl_k_rel, (float)age);
+            }
+        }
+        vt->tl_T = 0.0f;                                         /* one tail per clean stretch */
+    }
+    if (!vt->tl_on) return x;
+    const int pp = vt->tl_p, L = vt->tl_L;
+    float s = vt->tl_loop[TL_XF + pp];
+    if (pp >= L - TL_XF) {                                       /* into the samples before the loop's start: no click */
+        const float w = (float)(pp - (L - TL_XF)) / (float)TL_XF;
+        s += w * (vt->tl_loop[TL_XF + pp - L] - s);
+    }
+    const float y = x + vt->tl_g * vt->tl_out * s;
+    if (++vt->tl_p >= L) vt->tl_p = 0;
+    vt->tl_g *= vt->tl_k_rel;
+    const float tail_ms = vt->tl_g * vt->tl_g * vt->tl_seg_ms;
+    if (vt->tl_fast > tail_ms) vt->tl_out -= vt->tl_out * vt->tl_k_out;      /* a voice again: the tail steps aside */
+    if (tail_ms < 1e-10f || vt->tl_out < 1e-3f) vt->tl_on = 0;
+    return y;
+}
+
+/* ---- One key and scale for the slot ----
+ * Key and Scale turned by hand in one engine are set in the others too, so switching engine keeps the song's key.
+ * The Vocoder and Spectral share one list (cher's: Chromatic, Major, Minor, Pentatonic, Dorian). Resynth has Major,
+ * Minor, Chromatic and Custom (its own 12 notes): Pentatonic and Dorian go to it as Custom with those notes, and a
+ * Custom set of notes comes back only if it is one of the five scales on some root (else the others keep theirs).
+ * Only a hand on a knob syncs: a state, a preset (and Hold Scale) and the host's restore in the first second do not. */
+static unsigned rot12(unsigned m, int r) { r = ((r % 12) + 12) % 12; return ((m << r) | (m >> ((12 - r) % 12))) & 0xFFFu; }
+
+static int key_scale_id(const char *key)
+{
+    static const int ids[] = { VT_P_KEY, VT_P_SCALE, VT_P_HM_KEY, VT_P_HM_SCALE, VT_P_HM_MASK, VT_P_SP_ROOT, VT_P_SP_SCALE };
+    for (size_t i = 0; i < sizeof ids / sizeof ids[0]; i++) if (strcmp(key, k_params[ids[i]].key) == 0) return ids[i];
+    return -1;
+}
+
+static void sync_key_scale(vt_t *vt, int id)
+{
+    int root, scale;                                 /* in cher's terms */
+    if (id == VT_P_KEY || id == VT_P_SCALE) { root = (int)vt->p[VT_P_KEY]; scale = (int)vt->p[VT_P_SCALE]; }
+    else if (id == VT_P_SP_ROOT || id == VT_P_SP_SCALE) { root = (int)vt->p[VT_P_SP_ROOT]; scale = (int)vt->p[VT_P_SP_SCALE]; }
+    else {
+        root = (int)vt->p[VT_P_HM_KEY];
+        const int hs = (int)vt->p[VT_P_HM_SCALE];
+        if (hs != HM_SCALE_CUSTOM) scale = hs == 0 ? 1 : hs == 1 ? 2 : 0;
+        else {                                       /* which scale on which root are these notes? the Key first */
+            const unsigned m = hm_mask_of(vt);
+            scale = -1;
+            for (int s = 0; s < 5 && scale < 0; s++)
+                for (int i = 0; i < 12; i++)
+                    if (rot12(cher_scale_mask(s), (root + i) % 12) == m) { scale = s; root = (root + i) % 12; break; }
+            if (scale < 0) return;
+        }
+    }
+    if (root < 0 || root > 11 || scale < 0 || scale > 4) return;
+    vt->p[VT_P_KEY] = (float)root;     vt->p[VT_P_SCALE] = (float)scale;
+    vt->p[VT_P_SP_ROOT] = (float)root; vt->p[VT_P_SP_SCALE] = (float)scale;
+    if (id != VT_P_HM_KEY && id != VT_P_HM_SCALE && id != VT_P_HM_MASK) {
+        vt->p[VT_P_HM_KEY] = (float)root;
+        if (scale <= 2) vt->p[VT_P_HM_SCALE] = (float)(scale == 1 ? 0 : scale == 2 ? 1 : 2);
+        else { vt->p[VT_P_HM_SCALE] = (float)HM_SCALE_CUSTOM; vt->p[VT_P_HM_MASK] = (float)rot12(cher_scale_mask(scale), root); }
+    }
+}
+
+static int set_param(vt_t *vt, const char *key, const char *val);
+
 int dsp_set_param(vt_t *vt, const char *key, const char *val)
 {
     if (!vt || !key || !val) return -1;
+    const int ks = key_scale_id(key);
+    if (ks < 0) return set_param(vt, key, val);
+    const float was = vt->p[ks];
+    const int r = set_param(vt, key, val);
+    if (r == 0 && !vt->restoring && vt->warm_samples >= vt->sample_rate && vt->p[ks] != was) sync_key_scale(vt, ks);
+    return r;
+}
+
+static int set_param(vt_t *vt, const char *key, const char *val)
+{
     if (strcmp(key, "state") == 0) {
         /* Hold Scale: a state set after the module has been running is a preset recalled by hand (My Presets), and
          * keeps the Key / Scale / Notes in force. The restore at load (autosave, config) is not: it sets them. A state
@@ -934,6 +1152,9 @@ int dsp_set_param(vt_t *vt, const char *key, const char *val)
     }
     if (strcmp(key, "hm_wt") == 0) return set_hm_wt(vt, val, strlen(val));
     if (strcmp(key, "mg_chords") == 0) return mg_chords_parse(&vt->mg, val);
+    if (strcmp(key, "sp_voices") == 0) return sp_voices_parse(val, vt->sp_pvoice, &vt->sp_npv);
+    if (strcmp(key, "sp_eq") == 0) return sp_eq_parse(val, vt->sp_eq);
+    if (strcmp(key, "sp_mod") == 0) return sp_mod_parse(val, &vt->sp_mv);
     if (strcmp(key, "auto") == 0) {
         /* The old Auto switch (sets saved before Gate took it in, tests):
          * On = Gate Auto, Off = back to the last manual level. */
@@ -999,7 +1220,8 @@ int dsp_set_param(vt_t *vt, const char *key, const char *val)
      * the value written is the user's, and every other knob is back on the user's own value. A state restore is not
      * a hand; neither is a knob the tour leaves alone (Breath, Attack, Release). */
     /* A hand on Resynth (a knob, or the Presets page) pins its Demo tour on the preset it is playing. */
-    if (!vt->restoring && vt->demo_active && (id == VT_P_RS_PRESET || id == VT_P_RS_BANK || (id >= VT_P_HM_FIRST && id <= VT_P_HM_WAVE) || (id >= VT_P_MG_FIRST && id <= VT_P_MG_LAST)))
+    if (!vt->restoring && vt->demo_active && (id == VT_P_RS_PRESET || id == VT_P_RS_BANK || (id >= VT_P_HM_FIRST && id <= VT_P_HM_WAVE) || (id >= VT_P_MG_FIRST && id <= VT_P_MG_LAST) ||
+                                                 (id >= VT_P_SP_FIRST && id <= VT_P_SP_LAST)))
         vt->demo_pinned = 1;
     if (!vt->restoring && vt->disp_on && vt->demo_active && tour_moves(id)) {
         vt->p[VT_P_DEMO] = 0.0f;
@@ -1116,6 +1338,21 @@ int dsp_get_param(vt_t *vt, const char *key, char *buf, int buf_len)
             char cs[MG_CHORDS_STR];
             if (mg_chords_format(&vt->mg, cs, sizeof cs) >= 0) n += snprintf(buf + n, (size_t)(buf_len - n), ",\"mg_chords\":\"%s\"", cs);
         }
+        if (vt->sp_npv > 0 && n >= 0 && n < buf_len - SP_VOICES_STR - 16) {   /* Spectral's preset voices */
+            char vs[SP_VOICES_STR];
+            if (sp_voices_format(vt->sp_pvoice, vt->sp_npv, vs, sizeof vs) >= 0) n += snprintf(buf + n, (size_t)(buf_len - n), ",\"sp_voices\":\"%s\"", vs);
+        }
+        if (n >= 0 && n < buf_len - SP_EQ_STR - 16) {                /* a preset's EQ, if it has one */
+            char es[SP_EQ_STR];
+            if (sp_eq_format(vt->sp_eq, es, sizeof es) > 0) n += snprintf(buf + n, (size_t)(buf_len - n), ",\"sp_eq\":\"%s\"", es);
+        }
+        if ((vt->sp_mv.n_src || vt->sp_mv.eq_on) && n >= 0 && n < buf_len - SP_MOD_STR - 16) {   /* a preset's movement */
+            const int at = n;
+            n += snprintf(buf + n, (size_t)(buf_len - n), ",\"sp_mod\":\"");
+            const int w = sp_mod_format(&vt->sp_mv, buf + n, buf_len - n - 2);
+            if (w >= 0) n += w + snprintf(buf + n + w, (size_t)(buf_len - n - w), "\"");
+            else { n = at; buf[n] = '\0'; }
+        }
         if (vt->rs_name[0] && n >= 0 && n < buf_len) {               /* the Presets page's place (rs_resolve) */
             n += snprintf(buf + n, (size_t)(buf_len - n), ",\"rs_bank\":\"%s\",\"rs_name\":\"",
                           vt->rs_bank_cur[0] ? vt->rs_bank_cur : rs_bank_name_at(rs_bank_of(vt), (int)vt->p[VT_P_RS_BANK]));
@@ -1130,6 +1367,12 @@ int dsp_get_param(vt_t *vt, const char *key, char *buf, int buf_len)
         n = snprintf(buf, (size_t)buf_len, "%s", vt->hm_wt_str);
     } else if (strcmp(key, "mg_chords") == 0) {
         n = mg_chords_format(&vt->mg, buf, buf_len);
+    } else if (strcmp(key, "sp_voices") == 0) {
+        n = sp_voices_format(vt->sp_pvoice, vt->sp_npv, buf, buf_len);
+    } else if (strcmp(key, "sp_eq") == 0) {
+        n = sp_eq_format(vt->sp_eq, buf, buf_len);
+    } else if (strcmp(key, "sp_mod") == 0) {
+        n = sp_mod_format(&vt->sp_mv, buf, buf_len);
     } else if (strcmp(key, "diag") == 0) {
         /* For checking a real mic on the device: input RMS (10 ms, max over
          * ~1 s), voice gate open share, Robot's own gate / AGC / leveller,
@@ -1176,7 +1419,8 @@ int dsp_get_param(vt_t *vt, const char *key, char *buf, int buf_len)
                /* the header's name: on the drawn Presets page (a canvas preset_browser) the host runs its knob rotation as
                 * well as the browser's, and that one reads `preset_name`; unanswered it cleared the name the browser had just
                 * set, and the header flickered between the preset and the module. So, in Resynth, the very same string. */
-               (strcmp(key, "preset_name") == 0 && ((int)vt->p[VT_P_ENGINE] == VT_ENGINE_RESYNTH || (int)vt->p[VT_P_ENGINE] == VT_ENGINE_MANGLER))) {
+               (strcmp(key, "preset_name") == 0 && ((int)vt->p[VT_P_ENGINE] == VT_ENGINE_RESYNTH || (int)vt->p[VT_P_ENGINE] == VT_ENGINE_MANGLER ||
+                                                 (int)vt->p[VT_P_ENGINE] == VT_ENGINE_SPECTRAL))) {
         const rsbank_t *bk = rs_bank_of(vt);
         const int i = (int)vt->p[VT_P_RS_PRESET];
         const int bn = (int)vt->p[VT_P_RS_BANK];
@@ -1255,7 +1499,8 @@ static const char *skip_string(const char *p)    /* p at opening quote */
 /* Resynth's Key, Scale and Notes: what Hold Scale keeps across presets */
 static int is_scale_key(const char *key)
 {
-    return strcmp(key, "hm_key") == 0 || strcmp(key, "hm_scale") == 0 || strcmp(key, "hm_mask") == 0;
+    return strcmp(key, "hm_key") == 0 || strcmp(key, "hm_scale") == 0 || strcmp(key, "hm_mask") == 0 ||
+           strcmp(key, "sp_root") == 0 || strcmp(key, "sp_scale") == 0;
 }
 
 static int is_transient(const char *key)
@@ -1311,6 +1556,20 @@ static int apply_members(vt_t *vt, const char *json)
                 const size_t cn = vn < sizeof cs ? vn : sizeof cs - 1;
                 memcpy(cs, vs, cn); cs[cn] = '\0';
                 mg_chords_parse(&vt->mg, cs);
+                continue;
+            }
+            if (strcmp(key, "sp_voices") == 0) {
+                char sv[SP_VOICES_STR];
+                if (vn < sizeof sv) { memcpy(sv, vs, vn); sv[vn] = '\0'; sp_voices_parse(sv, vt->sp_pvoice, &vt->sp_npv); }
+                continue;
+            }
+            if (strcmp(key, "sp_eq") == 0) {
+                char es[SP_EQ_STR];
+                if (vn < sizeof es) { memcpy(es, vs, vn); es[vn] = '\0'; sp_eq_parse(es, vt->sp_eq); }
+                continue;
+            }
+            if (strcmp(key, "sp_mod") == 0) {
+                if (vn < sizeof vt->sp_mod_txt) { memcpy(vt->sp_mod_txt, vs, vn); vt->sp_mod_txt[vn] = '\0'; sp_mod_parse(vt->sp_mod_txt, &vt->sp_mv); }
                 continue;
             }
             if (strcmp(key, "rs_name") == 0) {                       /* the Presets page's place: looked up when the bank is in */
@@ -1396,7 +1655,8 @@ static int latch_on(const vt_t *vt) { return vt->p[VT_P_LATCH] >= 0.5f; }
 static int latch_mode(int mode)
 {
     return mode == VT_MODE_ROBOT || mode == VT_MODE_CHORDS || mode == VT_MODE_PRISM ||
-           mode == VT_MODE_NIGHTCALL || mode == VT_MODE_HARMONY || mode == VT_MODE_RESYNTH || mode == VT_MODE_MANGLER;   /* Resynth: MIDI mode, Mangler: Pads keep the pads */
+           mode == VT_MODE_NIGHTCALL || mode == VT_MODE_HARMONY || mode == VT_MODE_RESYNTH || mode == VT_MODE_MANGLER ||
+           mode == VT_MODE_SPECTRAL;   /* Resynth: MIDI mode, Mangler: Pads, Spectral: MIDI Pads keep the pads */
 }
 
 static void note_on(vt_t *vt, int note, int vel)
@@ -1639,6 +1899,64 @@ static void mg_sync(vt_t *vt, const int *pads, int npads)
     cher_set_clarity(&vt->cher, 0.65f);
 }
 
+/* Spectral's pads (Harmony = MIDI Pads): the notes held (the Demo's chord, the latched chord or the pads), oldest first. */
+static int sp_pad_list(vt_t *vt, int demo_on, const int *demo_notes, int latched, int out[VT_MAX_VOICES])
+{
+    int n = 0;
+    if (demo_on) {
+        for (int s = 0; s < VT_MAX_VOICES; s++) if (demo_notes[s] >= 0) out[n++] = demo_notes[s];
+    } else if (latched) {
+        for (int s = 0; s < VT_MAX_VOICES; s++) if (vt->latch_note[s] >= 0) out[n++] = vt->latch_note[s];
+    } else {
+        for (uint32_t age = 0;;) {
+            int pick = -1;
+            for (int i = 0; i < VT_MAX_VOICES; i++)
+                if (vt->voices[i].note >= 0 && vt->voices[i].age > age && (pick < 0 || vt->voices[i].age < vt->voices[pick].age)) pick = i;
+            if (pick < 0) break;
+            out[n++] = vt->voices[pick].note;
+            age = vt->voices[pick].age;
+        }
+    }
+    return n;
+}
+
+/* Push Spectral's controls, pads, tempo and beat into the engine (once per block), and set the tracker it runs on. */
+static void sp_sync(vt_t *vt, const int *pads, int npads)
+{
+    sp_params q;
+    memset(&q, 0, sizeof q);
+    q.character = (int)vt->p[VT_P_SP_CHAR];
+    q.shape = vt->p[VT_P_SP_SHAPE];
+    q.color = vt->p[VT_P_SP_COLOR];
+    q.formant = vt->p[VT_P_SP_FORMANT];
+    q.resolution = vt->p[VT_P_SP_RES];
+    q.harmony = (int)vt->p[VT_P_SP_HARMONY];
+    q.freeze = (int)vt->p[VT_P_SP_FREEZE];
+    q.mix = vt->p[VT_P_SP_MIX];
+    q.root = (int)vt->p[VT_P_SP_ROOT];
+    q.scale = (int)vt->p[VT_P_SP_SCALE];
+    q.retune = vt->p[VT_P_SP_RETUNE];
+    q.speed_ms = vt->p[VT_P_SP_SPEED];
+    q.tilt = vt->p[VT_P_SP_TILT];
+    q.breath = vt->p[VT_P_SP_BREATH];
+    q.width = vt->p[VT_P_SP_WIDTH];
+    q.detune = vt->p[VT_P_SP_DETUNE];
+    q.pitch = vt->p[VT_P_SP_PITCH];
+    q.blur = vt->p[VT_P_SP_BLUR];
+    q.volume_db = vt->p[VT_P_SP_VOLUME];
+    q.n_pv = vt->sp_npv;
+    memcpy(q.pv, vt->sp_pvoice, sizeof q.pv);
+    memcpy(q.eq_db, vt->sp_eq, sizeof q.eq_db);
+    sp_set_bpm(&vt->sp, vt->bpm);
+    sp_set_beat(&vt->sp, vt->beat);
+    sp_set_pads(&vt->sp, pads, npads);
+    sp_set_mod(&vt->sp, &vt->sp_mv);
+    sp_set(&vt->sp, &q);
+    cher_set_params(&vt->cher, 0, 0, 0.0f, -60.0f, -1, 0.0f);
+    cher_set_auto(&vt->cher, 1);
+    cher_set_clarity(&vt->cher, 0.65f);
+}
+
 void dsp_process_block_f(vt_t *vt, float *lr, int frames)
 {
     if (vt) rs_resolve(vt);
@@ -1680,6 +1998,19 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
             vt->demo_rs_idx = (int)vt->p[VT_P_RS_PRESET];
             vt->demo_mg_snap = 1;
         }
+        vt->demo_sp_snap = 0;
+        vt->demo_sp_step = -1;
+        if ((int)vt->p[VT_P_ENGINE] == VT_ENGINE_SPECTRAL) {         /* the player's own Spectral sound, to come back to */
+            memcpy(vt->demo_sp_p, &vt->p[VT_P_SP_FIRST], sizeof vt->demo_sp_p);
+            memcpy(vt->demo_sp_pvoice, vt->sp_pvoice, sizeof vt->demo_sp_pvoice);
+            vt->demo_sp_npv = vt->sp_npv;
+            memcpy(vt->demo_sp_eq, vt->sp_eq, sizeof vt->demo_sp_eq);
+            vt->demo_sp_mv = vt->sp_mv;
+            memcpy(vt->demo_rs_name, vt->rs_name, sizeof vt->demo_rs_name);
+            vt->demo_rs_bank = (int)vt->p[VT_P_RS_BANK];
+            vt->demo_rs_idx = (int)vt->p[VT_P_RS_PRESET];
+            vt->demo_sp_snap = 1;
+        }
     } else if (!demo_on && vt->demo_active) {
         vt->demo_active = 0;
         if (!vt->demo_pinned) vt->p[VT_P_MODE] = (float)vt->demo_saved_mode;
@@ -1699,6 +2030,17 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
             memcpy(vt->rs_name, vt->demo_rs_name, sizeof vt->rs_name);
         }
         vt->demo_mg_snap = 0;
+        if (vt->demo_sp_snap && !vt->demo_pinned) {
+            memcpy(&vt->p[VT_P_SP_FIRST], vt->demo_sp_p, sizeof vt->demo_sp_p);
+            memcpy(vt->sp_pvoice, vt->demo_sp_pvoice, sizeof vt->sp_pvoice);
+            vt->sp_npv = vt->demo_sp_npv;
+            memcpy(vt->sp_eq, vt->demo_sp_eq, sizeof vt->sp_eq);
+            vt->sp_mv = vt->demo_sp_mv;
+            rs_set_bank(vt, rs_bank_of(vt), vt->demo_rs_bank);
+            vt->p[VT_P_RS_PRESET] = (float)vt->demo_rs_idx;
+            memcpy(vt->rs_name, vt->demo_rs_name, sizeof vt->rs_name);
+        }
+        vt->demo_sp_snap = 0;
         vt->demo_pinned = 0;
     }
     int demo_chord_on = 0, demo_notes[VT_MAX_VOICES];
@@ -1733,8 +2075,21 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
                 vt->p[VT_P_RS_PRESET] = (float)step;
             }
         }
+        if (!vt->demo_pinned && vt->demo_sp_snap && (int)vt->p[VT_P_ENGINE] == VT_ENGINE_SPECTRAL) {
+            /* Spectral: the first presets of the Default bank, four bars each */
+            const rsbank_t *bk = rs_bank_of(vt);
+            const int cnt = bk ? (bk->count[0] < 6 ? bk->count[0] : 6) : 0;
+            const int step = cnt ? (int)(vt->demo_time / (4.0 * bar)) % cnt : 0;
+            if (cnt && step != vt->demo_sp_step) {
+                vt->demo_sp_step = step;
+                rs_load(vt, bk, 0, step);
+                rs_set_bank(vt, bk, 0);
+                vt->p[VT_P_RS_PRESET] = (float)step;
+            }
+        }
         int m = (int)vt->p[VT_P_MODE];
-        if (latch_mode(m) || ((int)vt->p[VT_P_ENGINE] == VT_ENGINE_MANGLER && (int)vt->p[VT_P_MG_NOTES] == MG_NOTES_PADS)) {
+        if (latch_mode(m) || ((int)vt->p[VT_P_ENGINE] == VT_ENGINE_MANGLER && (int)vt->p[VT_P_MG_NOTES] == MG_NOTES_PADS) ||
+            ((int)vt->p[VT_P_ENGINE] == VT_ENGINE_SPECTRAL && (int)vt->p[VT_P_SP_HARMONY] == SP_HARM_PADS)) {
             demo_chord((int)(vt->demo_time / bar), demo_notes);      /* virtual pads, one chord a bar */
             demo_chord_on = 1;
         }
@@ -1747,7 +2102,8 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
      * is being restored (the host's restore waits while is_loading says "1"). */
     const int eng = (int)vt->p[VT_P_ENGINE];
     const int want_mode = eng == VT_ENGINE_VOICEFX ? VT_MODE_VOICEFX : eng == VT_ENGINE_RESYNTH ? VT_MODE_RESYNTH :
-                          eng == VT_ENGINE_MANGLER ? VT_MODE_MANGLER : (int)vt->p[VT_P_MODE];
+                          eng == VT_ENGINE_MANGLER ? VT_MODE_MANGLER : eng == VT_ENGINE_SPECTRAL ? VT_MODE_SPECTRAL :
+                          (int)vt->p[VT_P_MODE];
     if (want_mode != vt->label_mode) {
         if (vt->label_mode >= 0 && vt->warm_samples >= vt->sample_rate)
             vt->loading_blocks = (int)(LABEL_PULSE_SEC * sr / (float)frames);
@@ -1771,6 +2127,7 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
      * Auto, Tone, Spread, Mix and Level stay out of it (its pages do not show them). */
     const int rs = mode == VT_MODE_RESYNTH;
     const int mg = mode == VT_MODE_MANGLER;     /* Mangler: its own Mix and Volume, with the same automatic front end */
+    const int sp = mode == VT_MODE_SPECTRAL;    /* Spectral: the same */
     /* Voice FX's effective knobs. They are the stored ones, except under the Showcase Tour (Demo On in Voice FX:
      * Demo is the tour), when the ghost hands move Tract, Peak, Choir and Mix/Drv and pick the vowel along the
      * phrase's bars. Only these effective values change: nothing is ever written to vt->p, so what you set
@@ -1790,9 +2147,9 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
         vt->disp_on = 0;
     }
     groove_set_bpm(&vt->groove, vt->bpm);                           /* the audition loop follows the host tempo */
-    const float mix  = vf ? clampf(vfp[7] / VFX_MIX_KNEE, 0.0f, 1.0f) : (rs || mg) ? 1.0f : vt->p[VT_P_MIX];   /* Voice FX: wet/dry up to the knee, drive above */
+    const float mix  = vf ? clampf(vfp[7] / VFX_MIX_KNEE, 0.0f, 1.0f) : (rs || mg || sp) ? 1.0f : vt->p[VT_P_MIX];   /* Voice FX: wet/dry up to the knee, drive above */
     const float dry_g = mix >= 0.999f ? 0.0f : 1.0f - mix;          /* 100% wet: no dry at all */
-    const float gain = (vf || rs || mg) ? 1.0f : powf(10.0f, vt->p[VT_P_GAIN] / 20.0f);
+    const float gain = (vf || rs || mg || sp) ? 1.0f : powf(10.0f, vt->p[VT_P_GAIN] / 20.0f);
     const float sw_goal = mode == want_mode ? 1.0f : 0.0f;
     const int freeze_rec = (int)vt->p[VT_P_FREEZE_REC], freeze_loop = (int)vt->p[VT_P_FREEZE];   /* Rec, Loop (freeze.h) */
     {   /* Looper Save: turned to Save it waits for the loop's start and keeps one period of the output (loopsave.h) */
@@ -1821,7 +2178,7 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
         }
         freeze_set_clock(&vt->freeze, to_db);
     }
-    const int auto_on = (int)vt->p[VT_P_GATE] == 0 || vf || rs || mg;     /* Gate = Auto (always, in Voice FX and Resynth: the presets' gates and tracker expect a DAW-level voice) */
+    const int auto_on = (int)vt->p[VT_P_GATE] == 0 || vf || rs || mg || sp;     /* Gate = Auto (always, in Voice FX and Resynth: the presets' gates and tracker expect a DAW-level voice) */
     const float gate_manual_db = gate_db_of((int)vt->p[VT_P_GATE] ? (int)vt->p[VT_P_GATE] : vt->gate_mem);
     const int root = (int)vt->p[VT_P_KEY];        /* 0 = C */
     const float c1 = vt->p[VT_P_CHAR1], c2 = vt->p[VT_P_CHAR2], md = vt->p[VT_P_MOD];
@@ -1831,13 +2188,13 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
     const float gate_db = auto_on ? -60.0f : gate_manual_db;
 
     /* Tone: 2 x 1-pole lowpass, 400 Hz (0) .. 20 kHz (1); fully open = bypassed. */
-    const int tone_on = vt->p[VT_P_TONE] < 0.999f && !vf && !rs && !mg;
+    const int tone_on = vt->p[VT_P_TONE] < 0.999f && !vf && !rs && !mg && !sp;
     const float tone_a = 1.0f - expf(-2.0f * 3.14159265f * 400.0f * powf(50.0f, vt->p[VT_P_TONE]) / sr);
 
     /* Spread: two modulated taps (quadrature LFO) widen the wet signal. In
      * Robot, Spread pans the vocoder's odd/even bands instead. */
     const float spread = vt->p[VT_P_SPREAD];
-    const float ch_amt = (has_bands(mode) || rs || mg) ? 0.0f : (vf ? vfp[3] : spread) * 0.7f;
+    const float ch_amt = (has_bands(mode) || rs || mg || sp) ? 0.0f : (vf ? vfp[3] : spread) * 0.7f;
     const float ch_base = CHORUS_BASE_MS * 0.001f * sr, ch_depth = CHORUS_DEPTH_MS * 0.001f * sr;
     const float ch_inc = CHORUS_RATE_HZ / sr;
     const float k_ch = 1.0f - expf(-1.0f / (0.010f * sr));      /* 10 ms: the amount never steps */
@@ -1898,6 +2255,10 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
         int pads[VT_MAX_VOICES];
         const int np = mg_pad_list(vt, demo_chord_on, demo_notes, latched, pads);
         mg_sync(vt, pads, np);
+    } else if (sp) {
+        int pads[VT_MAX_VOICES];
+        const int np = sp_pad_list(vt, demo_chord_on, demo_notes, latched, pads);
+        sp_sync(vt, pads, np);
     } else if (vf) {
         if (tour_on) vfx_vowel_pair(&vt->vfx, tour.v0, tour.v1, tour.vt);
         else vfx_vowel_knob(&vt->vfx);
@@ -1934,7 +2295,7 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
             imogen_set_character(&vt->imogen, 2.0f * c1, md);
         }
     }
-    if (!has_bands(mode) && !is_vox(mode) && !vf && !rs && !mg && mode != VT_MODE_CHORDS) {
+    if (!has_bands(mode) && !is_vox(mode) && !vf && !rs && !mg && !sp && mode != VT_MODE_CHORDS) {
         fx_set(&vt->fx, &vt->cher, mode, c1, c2, md, spread, vt->p[VT_P_GLIDE], auto_on, root, scale, held);
         fx_set_extra(&vt->fx, c4, c5);
         fx_set_beauty(&vt->fx, beauty);
@@ -1942,7 +2303,7 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
     const int head = vt_mode_headroom(mode);
     /* the voice gate's threshold (RMS): Resynth's Mic Gate, Auto's, or the Gate knob. Resynth always runs Auto (its
      * presets expect a DAW-level voice) but a quiet singer under -42 dBFS was cut with no knob to fix it. */
-    const float vg_thr = (rs || mg) ? powf(10.0f, vt->p[VT_P_HM_VGATE] / 20.0f) : auto_on ? SG_THR : powf(10.0f, gate_manual_db / 20.0f);
+    const float vg_thr = (rs || mg || sp) ? powf(10.0f, vt->p[VT_P_HM_VGATE] / 20.0f) : auto_on ? SG_THR : powf(10.0f, gate_manual_db / 20.0f);
 
     for (int i = 0; i < frames; i++) {
         float in_l = lr[2 * i], in_r = lr[2 * i + 1];
@@ -1988,9 +2349,12 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
             vt->sg_ms += (mhp * mhp - vt->sg_ms) * vt->k_sg_env_a;
             if (vt->sg_ms < 1e-20f) vt->sg_ms = 0.0f;
             const int voice = vt->sg_ms >= vg_thr * vg_thr;              /* RMS >= threshold */
-            if (voice) {
+            const int eng_gate = rs || mg || sp;
+            if (voice) vt->sg_stay = vt->sg_stay_n;
+            else if (vt->sg_stay > 0) vt->sg_stay--;
+            if (voice || (eng_gate && vt->sg_open && vt->sg_stay > 0 && vt->sg_ms >= SG_STAY_RATIO * vg_thr * vg_thr)) {
                 vt->sg_open = 1;
-                vt->sg_hold = vt->sg_hold_n;
+                vt->sg_hold = eng_gate ? vt->sg_hold_eng : vt->sg_hold_n;
             } else if (vt->sg_hold > 0) {
                 vt->sg_hold--;
             } else {
@@ -2023,13 +2387,21 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
             vt->dry_d *= 0.998f;                             /* vocoder is ~zero latency */
             if (vt->dry_d < 1e-6f) vt->dry_d = 0.0f;
         } else if (rs) {
-            hm_tick(&vt->hm, mono, &wet_l, &wet_r);
+            const float f0 = hm_f0(&vt->hm);
+            const float x = gate_tail(vt, mono, f0 > 0.0f ? sr / f0 : 0.0f);   /* a gated mic's note ends on the release */
+            hm_tick(&vt->hm, x, &wet_l, &wet_r);
             cher_listen(&vt->cher, mono);                    /* a switch back to a pitch mode finds the live voice */
             dry_follow(vt, 0.0f);                            /* Resynth mixes its own dry (Dry/Wet) */
         } else if (mg) {
-            cher_push(&vt->cher, mono);                      /* the period it follows */
-            mg_tick(&vt->mg, mono, vt->cher.f0 > 0.0f ? sr / vt->cher.f0 : 0.0f, &wet_l, &wet_r);
+            const float x = gate_tail(vt, mono, vt->cher.f0 > 0.0f ? sr / vt->cher.f0 : 0.0f);   /* as Resynth */
+            cher_push(&vt->cher, x);                         /* the period it follows */
+            mg_tick(&vt->mg, x, vt->cher.f0 > 0.0f ? sr / vt->cher.f0 : 0.0f, &wet_l, &wet_r);
             dry_follow(vt, 0.0f);                            /* Mangler mixes its own dry (Mix) */
+        } else if (sp) {
+            cher_push(&vt->cher, mono);                      /* the pitch it plays at */
+            if (vt->cher.hop_count == 0) sp_tracker_ran(&vt->sp);
+            sp_tick(&vt->sp, mono, vt->cher.f0 > 0.0f ? sr / vt->cher.f0 : 0.0f, &wet_l, &wet_r);
+            dry_follow(vt, 0.0f);                            /* Spectral mixes its own dry (Mix) */
         } else if (vf) {
             vfx_process(&vt->vfx, mono, &wet_l, &wet_r);
             cher_listen(&vt->cher, mono);                    /* a switch back to a pitch mode finds the live voice */
@@ -2084,15 +2456,22 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
 
         float out_l = dry_l * dry_g + wet_l * mix;
         float out_r = dry_r * dry_g + wet_r * mix;
-        if (head) { out_l = headroom(out_l); out_r = headroom(out_r); }   /* new modes: nothing past -6.1 dBFS at Level 0 */
+        /* new modes: nothing past -6.1 dBFS at Level 0. Not Spectral: Auto Level sets its level, and this soft clipper
+         * on its peaky carriers was audible distortion; the output limiter below takes its peaks. */
+        if (head && !sp) { out_l = headroom(out_l); out_r = headroom(out_r); }
 
         vt->dg_out_ms += (out_l * out_l - vt->dg_out_ms) * vt->k_sg_env_a;
         if (vt->dg_out_ms < 1e-20f) vt->dg_out_ms = 0.0f;
         if (vt->dg_out_ms > vt->dg_out_pk) vt->dg_out_pk = vt->dg_out_ms;
         if (vt->sg_ms > vt->dg_in_pk) vt->dg_in_pk = vt->sg_ms;
         if (vt->sg_ms < vt->dg_in_min) vt->dg_in_min = vt->sg_ms;     /* ... falls at once */
-        lr[2 * i]     = soft_limit(out_l * gain);
-        lr[2 * i + 1] = soft_limit(out_r * gain);
+        {   /* the output: VT_OUTPUT_BOOST (TinyVoice sits with the synths beside it), then a linked look-ahead
+             * peak limiter at VT_OUTPUT_CEIL (2 ms ahead, 150 ms release), then the soft limit as the last guard */
+            float ol = out_l * gain, orr = out_r * gain;
+            vt_output_stage(&vt->out_lim, VT_OUTPUT_BOOST, &ol, &orr);
+            lr[2 * i]     = soft_limit(ol);
+            lr[2 * i + 1] = soft_limit(orr);
+        }
         if (ls_state == LS_CAPTURING) {
             loopsave_feed(&vt->ls, lr[2 * i], lr[2 * i + 1]);
             if (vt->ls.n >= vt->ls.want) ls_state = LS_READY;
@@ -2141,6 +2520,11 @@ void dsp_process_block_f(vt_t *vt, float *lr, int frames)
         vt->viz_f0 = vt->cher.f0;
         vt->viz_target = vt->cher.f0 > 0.0f && (int)vt->p[VT_P_MG_SHIFT] != MG_VOCODE ? vt->cher.f0 * exp2f(vt->p[VT_P_MG_PITCH] / 12.0f) : 0.0f;
         vt->viz_cents = 0.0f;
+    } else if (sp) {
+        vt->viz_f0 = vt->cher.f0;
+        vt->viz_target = vt->cher.f0 > 0.0f ? cher_midi_to_hz(vt->sp.midi_in + vt->sp.corr + vt->p[VT_P_SP_PITCH]) : 0.0f;
+        vt->viz_cents = 0.0f;
+        for (int b = 0; b < VT_NUM_BANDS; b++) vt->viz_bands[b] = vt->sp.bars[b];   /* the envelope's 16 bars, for the screen */
     } else if (is_vox(mode) && mode != VT_MODE_HARMONY) {
         vt->viz_f0 = vt->viz_target = vt->viz_cents = 0.0f;           /* nothing is tracked */
     } else {

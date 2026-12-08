@@ -133,6 +133,9 @@ void hm_init(hm_t *h, float sample_rate)
     }
     for (int l = 0; l < HM_NLINE; l++)
         for (int k = 0; k <= HM_KMAX; k++) h->ph[l][k] = 0.37f * (float)(k * k);
+    /* per-hop work done once here (the hop missed the Move's deadline, 2026-12-08) */
+    for (int k = 0; k < HM_NFFT / 2; k++) h->bin_band[k] = (unsigned char)band_of((float)k * sample_rate / (float)HM_NFFT);
+    for (int n = 0; n < 2 * HM_HOP; n++) h->nwin[n] = sinf(PI_F * ((float)n + 0.5f) / (float)(2 * HM_HOP));
     for (int i = 0; i < HM_GRID; i++) h->env[i] = -120.0f;
     h->lat_set = -1;
     make_saw(h);
@@ -377,22 +380,45 @@ static void analyse_spectrum(hm_t *h, int la)
         W = 1024;
     }
     W &= ~1;
-    memset(h->re, 0, sizeof h->re);
-    memset(h->im, 0, sizeof h->im);
-    float wsum = 0.0f;
-    /* Hann centred on the frame centre, rotated so the centre is index 0 */
-    for (int n = -W / 2; n < W / 2; n++) {
-        float w = 0.5f + 0.5f * cosf(TWO_PI_F * (float)n / (float)W);
-        wsum += w;
-        h->re[(n + HM_NFFT) & (HM_NFFT - 1)] = ring_at(h, -la + n) * w;
+    /* The frame is real: its 4096-point spectrum comes from a 2048-point complex FFT of the even samples (real part)
+     * and the odd ones (imaginary), unpacked below. The Hann window by a rotating phasor (double: no drift over 4096
+     * steps), its sums alongside. Both were per-sample cosf calls and a full-size FFT: half of Resynth's hop, which
+     * made the Move miss its audio deadline (2026-12-08). The same spectrum, to rounding. */
+    const int NH = HM_NFFT / 2;
+    float *zr = h->re, *zi = h->im;                  /* [0, NH): the packed frame and its FFT */
+    memset(zr, 0, sizeof(float) * (size_t)NH);
+    memset(zi, 0, sizeof(float) * (size_t)NH);
+    float wsum = 0.0f, w2 = 0.0f;
+    {
+        const double dth = 2.0 * 3.14159265358979323846 / (double)W, cd = cos(dth), sd = sin(dth);
+        double c = -1.0, sn = 0.0;                    /* cos, sin of 2 pi n / W at n = -W / 2 */
+        for (int n = -W / 2; n < W / 2; n++) {
+            const float w = 0.5f + 0.5f * (float)c;
+            wsum += w;
+            w2 += w * w;
+            const int idx = (n + HM_NFFT) & (HM_NFFT - 1);   /* centred on index 0 */
+            const float v = ring_at(h, -la + n) * w;
+            if (idx & 1) zi[idx >> 1] = v; else zr[idx >> 1] = v;
+            const double c2 = c * cd - sn * sd;
+            sn = sn * cd + c * sd;
+            c = c2;
+        }
     }
-    fft_run(&h->fft, h->re, h->im, HM_NFFT, 0);
+    fft_run(&h->fft, zr, zi, NH, 0);
     const float ascale = 2.0f / wsum;
     const float binhz = sr / (float)HM_NFFT;
     const int nb = HM_NFFT / 2;
-    /* power per bin, reused as scratch in im[] */
-    for (int k = 0; k < nb; k++) h->im[k] = h->re[k] * h->re[k] + h->im[k] * h->im[k];
-    float *pw = h->im;
+    /* power per bin into re[NH, HM_NFFT): X[k] = E[k] + e^(-2 pi i k / N) O[k], E and O from Z[k] and conj Z[NH - k] */
+    float *pw = h->re + NH;
+    for (int k = 0; k < nb; k++) {
+        const int m = (NH - k) & (NH - 1);
+        const float ar = zr[k], ai = zi[k], br = zr[m], bi = -zi[m];        /* Z[k], conj Z[NH - k] */
+        const float er = 0.5f * (ar + br), ei = 0.5f * (ai + bi);           /* E = (Z + conj Z') / 2 */
+        const float or_ = 0.5f * (ai - bi), oi = -0.5f * (ar - br);         /* O = (Z - conj Z') / 2i */
+        const float wr = h->fft.cs[k], wi = -h->fft.sn[k];                  /* e^(-2 pi i k / N), N = HM_NFFT */
+        const float xr = er + (wr * or_ - wi * oi), xi = ei + (wr * oi + wi * or_);
+        pw[k] = xr * xr + xi * xi;
+    }
 
     /* harmonics */
     h->nh = 0;
@@ -438,11 +464,6 @@ static void analyse_spectrum(hm_t *h, int la)
     /* residual noise per band: bins away from the harmonics */
     float acc[HM_NB], cnt[HM_NB];
     memset(acc, 0, sizeof acc); memset(cnt, 0, sizeof cnt);
-    float w2 = 0.0f;
-    for (int n = -W / 2; n < W / 2; n++) {
-        float w = 0.5f + 0.5f * cosf(TWO_PI_F * (float)n / (float)W);
-        w2 += w * w;
-    }
     for (int k = 2; k < nb; k++) {
         float f = (float)k * binhz;
         if (f < 80.0f || f > 20000.0f) continue;
@@ -452,7 +473,7 @@ static void analyse_spectrum(hm_t *h, int la)
             float r = f / h->f0, fr = r - floorf(r);
             if (fabsf(fr - 0.5f) > 0.12f) continue;
         }
-        int b = band_of(f);
+        int b = h->bin_band[k];
         acc[b] += pw[k];
         cnt[b] += 1.0f;
     }
@@ -657,7 +678,7 @@ static void add_partial(hm_t *h, float bin, float amp, float ph)
         if (di < 0 || di >= 2 * HM_KERN_HW * HM_KERN_OS) continue;
         float t = d - (float)di;
         float kv = h->kern[di] + t * (h->kern[di + 1] - h->kern[di]);
-        int kp = ((k % HM_NS) + HM_NS) % HM_NS, kn = ((-k % HM_NS) + HM_NS) % HM_NS;
+        const int kp = k & (HM_NS - 1), kn = (-k) & (HM_NS - 1);      /* HM_NS is a power of two */
         h->sre[kp] += cr * kv; h->sim[kp] += ci * kv;     /* positive frequency */
         h->sre[kn] += cr * kv; h->sim[kn] -= ci * kv;     /* its mirror */
     }
@@ -856,7 +877,7 @@ static void hop(hm_t *h)
         }
         fft_run(&h->fft, h->nre, h->nim, M, 1);
         for (int n = 0; n < M; n++) {
-            float w = sinf(PI_F * ((float)n + 0.5f) / (float)M);
+            const float w = h->nwin[n];
             h->out_ring[(centre - (unsigned)HM_HOP + (unsigned)n) & (HM_OUTRING - 1)] += h->nre[n] * w / (float)M;
         }
     }

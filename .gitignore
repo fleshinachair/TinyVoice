@@ -14,3 +14,6 @@ Humanoid*.pdf
 # Devious Machines PitchMonster: presets are third-party; never commit them (scripts/import_pitchmonster.py writes to build/)
 *.preset
 PitchMonster*
+
+# Python bytecode
+__pycache__/

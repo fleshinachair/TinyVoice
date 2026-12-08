@@ -5,6 +5,18 @@
 #include <time.h>
 #include "hm.h"
 
+/* ASan / UBSan (SANITIZE=1) slow everything several fold: the CPU bound holds for the plain build only */
+#if defined(__SANITIZE_ADDRESS__)
+#define RS_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(undefined_behavior_sanitizer)
+#define RS_SANITIZED 1
+#endif
+#endif
+#ifndef RS_SANITIZED
+#define RS_SANITIZED 0
+#endif
+
 /* a 6-harmonic tone at f Hz, amplitude a, as stereo blocks through the whole module */
 static void rs_run(vt_t *vt, double f, float a, int frames, float *out_l)
 {
@@ -452,7 +464,7 @@ static void test_resynth_cpu(void)
     }
     const double us = 1e6 * (double)(clock() - t0) / CLOCKS_PER_SEC / nb;
     printf("  Resynth, heaviest settings: %.0f us per 128-frame block (native)\n", us);
-    CHECK(us < 600.0);
+    CHECK(RS_SANITIZED || us < 600.0);
     dsp_cleanup(vt);
 }
 
@@ -841,5 +853,47 @@ static void test_resynth_preset_name_header(void)
     }
     dsp_set_param(vt, "engine", "Synth Voice");
     CHECK(dsp_get_param(vt, "preset_name", a, sizeof a) < 0);
+    dsp_cleanup(vt);
+}
+
+/* One key and scale for the slot: Key and Scale turned by hand in one engine are set in the others (Pentatonic and
+ * Dorian reach Resynth as Custom notes; Resynth's Custom notes come back only when they are a scale on some root).
+ * A state (a preset, a set being loaded) does not sync. */
+static void test_key_scale_sync(void)
+{
+    static float blk[2 * 128];
+    char b[64];
+    vt_t *vt = dsp_init(VT_SAMPLE_RATE);
+    dsp_set_param(vt, "mode", "Snap");
+    memset(blk, 0, sizeof blk);
+    for (int i = 0; i < VT_SAMPLE_RATE / 128 + 2; i++) dsp_process_block_f(vt, blk, 128);   /* past the restore second */
+#define KS(k, want) CHECK(dsp_get_param(vt, k, b, sizeof b) > 0 && strcmp(b, want) == 0)
+    /* the Vocoder: D Dorian -> Spectral D Dorian, Resynth D Custom with D Dorian's notes (D E F G A B C) */
+    dsp_set_param(vt, "key", "D");
+    dsp_set_param(vt, "scale", "Dorian");
+    KS("sp_root", "D"); KS("sp_scale", "Dorian"); KS("hm_key", "D"); KS("hm_scale", "Custom");
+    CHECK(dsp_get_param(vt, "hm_mask", b, sizeof b) > 0 && atoi(b) == ((1<<2)|(1<<4)|(1<<5)|(1<<7)|(1<<9)|(1<<11)|(1<<0)));
+    /* Resynth: Minor -> the others D Minor */
+    dsp_set_param(vt, "engine", "Resynth");
+    dsp_set_param(vt, "hm_scale", "Minor");
+    KS("key", "D"); KS("scale", "Minor"); KS("sp_root", "D"); KS("sp_scale", "Minor");
+    /* Resynth Custom with G major pentatonic's notes (G A B D E) -> the others G Pentatonic */
+    dsp_set_param(vt, "hm_scale", "Custom");
+    dsp_set_param(vt, "hm_mask", "2708");                 /* bits 2 4 7 9 11 */
+    KS("key", "G"); KS("scale", "Pentatonic"); KS("sp_root", "G"); KS("sp_scale", "Pentatonic");
+    /* notes that are no scale of ours (C C# D) leave the others as they were */
+    dsp_set_param(vt, "hm_mask", "7");
+    KS("key", "G"); KS("scale", "Pentatonic");
+    /* Spectral: A Major -> the Vocoder A Major, Resynth A Major (no longer Custom) */
+    dsp_set_param(vt, "engine", "Spectral");
+    dsp_set_param(vt, "sp_root", "A");
+    dsp_set_param(vt, "sp_scale", "Major");
+    KS("key", "A"); KS("scale", "Major"); KS("hm_key", "A"); KS("hm_scale", "Major");
+    dsp_set_param(vt, "sp_scale", "Chromatic");
+    KS("scale", "Chromatic"); KS("hm_scale", "Chromatic");
+    /* a state sets only what it names (Hold Scale off, or it would keep the scale) */
+    CHECK(dsp_set_param(vt, "state", "{\"sp_root\":\"E\",\"sp_scale\":\"Minor\",\"hm_scale_hold\":\"Off\"}") == 0);
+    KS("sp_root", "E"); KS("sp_scale", "Minor"); KS("key", "A"); KS("scale", "Chromatic"); KS("hm_key", "A");
+#undef KS
     dsp_cleanup(vt);
 }

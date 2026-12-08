@@ -72,6 +72,7 @@ typedef struct {
     float env_new[HM_GRID];
     int env_valid;
     float nz[HM_NB];                  /* residual noise density per band (linear power) */
+    unsigned char bin_band[HM_NFFT / 2];   /* the noise band of each analysis bin (band_of, once at init) */
 
     /* tuner */
     float lp_dev;                     /* low-passed deviation (the part that gets corrected) */
@@ -96,6 +97,7 @@ typedef struct {
     float olaw[2 * HM_HOP];           /* tri / bh over the central 2 hops */
     float sre[HM_NS], sim[HM_NS];
     float nre[2 * HM_HOP], nim[2 * HM_HOP];
+    float nwin[2 * HM_HOP];           /* the noise's sine window (once at init) */
     float ph[HM_NLINE][HM_KMAX + 1];  /* partial phase at the frame centre */
     float fr_prev[HM_NLINE][HM_KMAX + 1];
     float out_ring[HM_OUTRING];

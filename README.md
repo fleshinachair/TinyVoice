@@ -1,6 +1,6 @@
 # TinyVoice
 
-**A vocal sound-design box for Ableton Move: four engines in one audio FX module.** Sing or talk into the Move and turn your voice into a robot, a talkbox, a choir or a bank of pitch-shifted copies of yourself, or play a synth through it and give the synth a voice. It has no delay or reverb of its own: the Schwung chain has those.
+**A vocal sound-design box for Ableton Move: five engines in one audio FX module.** Sing or talk into the Move and turn your voice into a robot, a talkbox, a choir or a bank of pitch-shifted copies of yourself, or play a synth through it and give the synth a voice. It has no delay or reverb of its own: the Schwung chain has those.
 
 TinyVoice is an audio FX module for [Schwung](https://github.com/charlesvestal/schwung). **v1.5.1 is a public preview (beta)**: it runs well on a Move, but it was tuned on synthetic voices and a built-in mic, not across lots of singers. See [Known limitations](#known-limitations).
 
@@ -12,12 +12,13 @@ Pick the engine on the module's first page (the **Mode** list) or from the tabs 
 | **Synth Voice** | Gives your synth a voice: a bass, pad or stab goes through four vowel formants (A E I O U) so it talks and sings. It works on a voice to some extent. Eight knobs on one page, six presets | Not used |
 | **Resynth** | Hard tuning and harmonic resynthesis: the voice is re-built from its harmonics, with a wavetable synth, a filter, widen and warble. 30 presets included, more by importing your own Baby Audio Humanoid `.baby` presets, banks of your own | Note mode: play pitches |
 | **Mangler** | A multi-voice pitch and formant shifter: up to 16 voices with unison and spread, chords from the pads, a filter. 21 presets included, more by importing your own Devious Machines PitchMonster `.preset` presets, banks of your own | Chords from held pads |
+| **Spectral** | An LPC vocoder with a synth carrier: your voice's spectral envelope on one of 15 synth Characters (Natural, Synthetic, Texture), retuned to a scale, in up to four-voice harmony, frozen or re-snapshotted on the beat. 20 presets included, banks of your own | MIDI Pads: play the voices' notes |
 
 Every engine also has a **Looper** (a 16 s take of the input, bar-aligned to the transport; **Save** writes the processed loop as a WAV into the Move's sample library) and a **Demo**: a built-in sung phrase that tours the engine, so you can audition it with nothing plugged in.
 
 ## The Remote UI
 
-Open Schwung's manager (`http://move.local:7700`), go to **Modules → TinyVoice** and press **Open web UI**. It shows every control of the active engine at once, live both ways with the Move. Resynth and Mangler also get a **bank bar**: make, rename and delete your own banks, **import** presets into one (Baby Audio Humanoid `.baby` files into Resynth, Devious Machines PitchMonster `.preset` files into Mangler), **save the current sound** into a bank, and load a file to play without keeping it. Your banks live in `/data/UserData/schwung/tinyvoice-banks/`, so reinstalling keeps them, and the Move's **Bank** page picks between them. See [docs/mangler.md](docs/mangler.md#your-own-banks-bank-management).
+Open Schwung's manager (`http://move.local:7700`), go to **Modules → TinyVoice** and press **Open web UI**. It shows every control of the active engine at once, live both ways with the Move. Resynth, Mangler and Spectral also get a **bank bar**: make, rename and delete your own banks, **import** presets into one (Baby Audio Humanoid `.baby` files into Resynth, Devious Machines PitchMonster `.preset` files into Mangler), **save the current sound** into a bank, and load a file to play without keeping it (Spectral: banks and saving, no file import). Your banks live in `/data/UserData/schwung/tinyvoice-banks/`, so reinstalling keeps them, and the Move's **Bank** page picks between them. See [docs/mangler.md](docs/mangler.md#your-own-banks-bank-management).
 
 | Vocoder | Synth Voice |
 |---|---|
@@ -53,19 +54,19 @@ bash scripts/smoke_on_device.sh   # runs the installed library on the Move and t
 
 ## Performance
 
-One allocation when the module is created, none while audio runs. Measured on a Move (the block is 128 frames, about 2.9 ms; the host allows about 2.3 ms): Synth Voice about 0.12 ms, the vocoder modes 0.1–0.55 ms, Resynth about 0.7 ms, Mangler with 16 voices about 0.56 ms. Output is held under a −6.1 dBFS ceiling. The C builds with `-Wall -Wextra -Werror -pedantic` and the host test suite (millions of checks, clean under UBSan) must stay green.
+One allocation when the module is created, none while audio runs. Measured on a Move (the block is 128 frames, about 2.9 ms; the host allows about 2.3 ms): Synth Voice about 0.12 ms, the vocoder modes 0.1–0.55 ms, Resynth about 0.7 ms, Mangler with 16 voices about 0.56 ms. Spectral with four voices about 1.0 ms. Output is held under a −6.1 dBFS ceiling. The C builds with `-Wall -Wextra -Werror -pedantic` and the host test suite (millions of checks, clean under UBSan) must stay green.
 
 ## More
 
 - [docs/guide.md](docs/guide.md): the long guide to Vocoder and Synth Voice (every mode, knob, preset and MIDI rule)
-- [docs/resynth.md](docs/resynth.md), [docs/mangler.md](docs/mangler.md): the other two engines, their presets and banks
+- [docs/resynth.md](docs/resynth.md), [docs/mangler.md](docs/mangler.md), [docs/spectral.md](docs/spectral.md): the other three engines, their presets and banks
 - [docs/modes.md](docs/modes.md) (source layout), [docs/device.md](docs/device.md) (Schwung ABI and device notes), [docs/build.md](docs/build.md)
 - [CLAUDE.md](CLAUDE.md): architecture notes for working on the code · [RELEASE_NOTES.md](RELEASE_NOTES.md) · [CREDITS.md](CREDITS.md)
 
 ## Known limitations
 
 - Tuned on synthetic voices, tones and a built-in mic: judge by ear on your own voice, and expect to adjust.
-- Resynth is inspired by Baby Audio's Humanoid and Mangler by Devious Machines' PitchMonster; they sound similar but different, and they accept those plugins' presets as imports (Resynth takes Humanoid's `.baby` files, Mangler PitchMonster's `.preset`): so if you own the plugin, that is where to find more presets. Pick or drop your own files into the Remote UI's import button and they are converted in the browser (`scripts/import_*.py` does a whole folder). No presets or samples from them are included.
+- Resynth is inspired by Baby Audio's Humanoid and Mangler by Devious Machines' PitchMonster; they sound similar but different, and they accept those plugins' presets as imports (Resynth takes Humanoid's `.baby` files, Mangler PitchMonster's `.preset`): so if you own the plugin, that is where to find more presets. Pick or drop your own files into the Remote UI's import button and they are converted in the browser (`scripts/import_*.py` does a whole folder). No presets or samples from them are included. Spectral is modelled on a spectral vocal synth plugin, measured black-box; it ships only our own presets. If you own that plugin, `scripts/import_evoke.py` converts its preset library for your own use (approximately: no effects rack, no moving modulation); see [docs/spectral.md](docs/spectral.md#importing-the-references-presets).
 - Pitch tracking covers about 70 Hz–1 kHz. Headsets, external mics and routing other tracks into TinyVoice are untested.
 - Key and Scale are set on the module's own pages; they don't follow Move's project.
 

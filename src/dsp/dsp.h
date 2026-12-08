@@ -114,6 +114,28 @@ typedef enum {
     VT_P_MG_WIDTH,      /* 0.1..10 octaves */
     VT_P_MG_VOLUME,     /* -24..+12 dB */
     VT_P_MG_LAST = VT_P_MG_VOLUME,
+    /* The Spectral personality (src/dsp/spectral.c, modelled on a reference): an LPC vocoder with a synth carrier. */
+    VT_P_SP_FIRST,
+    VT_P_SP_CHAR = VT_P_SP_FIRST,    /* enum  the 15 Characters (spectral.h, the reference manual's order) */
+    VT_P_SP_SHAPE,      /* 0..1  the Character's first macro */
+    VT_P_SP_COLOR,      /* 0..1  its second */
+    VT_P_SP_FORMANT,    /* -24..+24 st: the envelope moved, the pitch kept */
+    VT_P_SP_RES,        /* 0..1  Resolution: the order of the envelope's fit (smooth synth .. the voice's detail) */
+    VT_P_SP_HARMONY,    /* enum  Off, Octave, 5th, Oct+5th, Maj Triad, Min Triad, 7th, MIDI Pads */
+    VT_P_SP_FREEZE,     /* enum  Off, Hold, 1/4, 1/8, 1/16: the envelope and pitch held, or re-taken on the beat */
+    VT_P_SP_MIX,        /* 0..1  dry / wet */
+    VT_P_SP_ROOT,       /* enum  C..B */
+    VT_P_SP_SCALE,      /* enum  Chromatic, Major, Minor, Pentatonic, Dorian (cher's scales) */
+    VT_P_SP_RETUNE,     /* 0..1  how much of the distance to the scale note is removed */
+    VT_P_SP_SPEED,      /* 0..250 ms: how fast */
+    VT_P_SP_TILT,       /* -1..1 Sculpt: the envelope tilted about 1 kHz */
+    VT_P_SP_BREATH,     /* 0..1  noise for the unvoiced parts */
+    VT_P_SP_WIDTH,      /* 0..1  stereo width of the carrier */
+    VT_P_SP_DETUNE,     /* 0..1  per-voice pitch drift */
+    VT_P_SP_PITCH,      /* -24..+24 st */
+    VT_P_SP_BLUR,       /* 0..1  the envelope smoothed over time (1 = held) */
+    VT_P_SP_VOLUME,     /* -24..+12 dB */
+    VT_P_SP_LAST = VT_P_SP_VOLUME,
     /* Performance toggles (knobs on MORE), not saved in "state" */
     VT_P_FREEZE,        /* enum  Off, On: Loop - play the kept Freeze take instead of the live input (never records) */
     VT_P_FREEZE_REC,    /* enum  Off, Rec: Rec - record a new take into the spare buffer (freeze.h; never plays) */
@@ -158,18 +180,71 @@ typedef enum {
 #define VT_MODE_VOICEFX VT_MODE_COUNT
 #define VT_MODE_RESYNTH (VT_MODE_COUNT + 1)    /* the third personality's engine (hm.c) */
 #define VT_MODE_MANGLER (VT_MODE_COUNT + 2)    /* the fourth (mangle.c) */
-typedef enum { VT_ENGINE_VOCODER = 0, VT_ENGINE_VOICEFX, VT_ENGINE_RESYNTH, VT_ENGINE_MANGLER } vt_engine;
+#define VT_MODE_SPECTRAL (VT_MODE_COUNT + 3)   /* the fifth (spectral.c) */
+typedef enum { VT_ENGINE_VOCODER = 0, VT_ENGINE_VOICEFX, VT_ENGINE_RESYNTH, VT_ENGINE_MANGLER, VT_ENGINE_SPECTRAL } vt_engine;
+/* The engines with preset banks, in the order of dsp_bank_renamed's `bank` argument. */
+enum { VT_BANK_RESYNTH = 0, VT_BANK_MANGLER, VT_BANK_SPECTRAL };
 
 /* Modes whose output stage keeps its peaks under TINYVOICE_OUTPUT_HEADROOM. */
 static inline int vt_mode_headroom(int mode)
 {
     return mode == VT_MODE_NIGHTCALL || (mode >= VT_MODE_SCREAM && mode <= VT_MODE_WALKIE) || mode == VT_MODE_VOICEFX ||
-           mode == VT_MODE_RESYNTH || mode == VT_MODE_MANGLER;
+           mode == VT_MODE_RESYNTH || mode == VT_MODE_MANGLER || mode == VT_MODE_SPECTRAL;
 }
 /* The ceiling those modes keep into the master buffer: -6.1 dBFS (10^(-6.1/20)).
  * Applied after Spread and before Level, so at Level 0 dB no
  * peak passes it. */
 #define TINYVOICE_OUTPUT_HEADROOM 0.4955f
+/* After everything (Level included): +6 dB, so the module sits with the synths beside it (2026-12-06: the engines had
+ * landed ~-17 dBFS RMS, a synth slot drowned them), into a linked look-ahead peak limiter at -1 dBFS (the soft limit
+ * after it stays transparent). It sees a peak VT_OUTPUT_LOOKAHEAD samples early and eases the gain down to it, so
+ * peaks are turned down rather than clipped off (2026-12-07: instant limiters distorted Spectral's peaky presets). */
+#ifndef VT_OUTPUT_BOOST
+#define VT_OUTPUT_BOOST 1.9953f          /* (the native tests build it at 1: they measure the engines against their ceiling) */
+#endif
+#define VT_OUTPUT_CEIL 0.8913f
+#define VT_LIM_MAX 128
+#ifndef VT_OUTPUT_LOOKAHEAD
+#define VT_OUTPUT_LOOKAHEAD 88           /* 2 ms. 1 = none: instant, no delay (the native tests: sample-exact paths) */
+#endif
+
+typedef struct {
+    float l[VT_LIM_MAX], r[VT_LIM_MAX];  /* the delayed signal */
+    float need[VT_LIM_MAX];              /* the gain each of the last n samples asks for */
+    float g[VT_LIM_MAX];                 /* the released gain's last n values: their mean is applied */
+    float held, k_rel;
+    int   n, w;
+} vt_lim_t;
+
+static inline void vt_lim_init(vt_lim_t *m, int n, float k_rel)
+{
+    m->n = n < 1 ? 1 : n > VT_LIM_MAX ? VT_LIM_MAX : n;
+    m->w = 0; m->held = 1.0f; m->k_rel = k_rel;
+    for (int i = 0; i < VT_LIM_MAX; i++) { m->l[i] = m->r[i] = 0.0f; m->need[i] = m->g[i] = 1.0f; }
+}
+
+/* One stereo sample: the boost, then the limiter; the output lags by n - 1 samples. The applied gain is the mean of n
+ * values none of which exceeds what the outgoing sample asks for, so it never passes the ceiling. */
+static inline void vt_output_stage(vt_lim_t *m, float boost, float *l, float *r)
+{
+    const float bl = *l * boost, br = *r * boost;
+    const float al = bl < 0.0f ? -bl : bl, ar = br < 0.0f ? -br : br;
+    const float pk = al > ar ? al : ar;
+    const int n = m->n, w = m->w, old = w + 1 >= n ? 0 : w + 1;
+    m->l[w] = bl; m->r[w] = br;
+    m->need[w] = pk > VT_OUTPUT_CEIL ? VT_OUTPUT_CEIL / pk : 1.0f;
+    float low = 1.0f;
+    for (int i = 0; i < n; i++) if (m->need[i] < low) low = m->need[i];
+    m->held += (low - m->held) * m->k_rel;
+    if (low < m->held) m->held = low;
+    m->g[w] = m->held;
+    float sum = 0.0f;
+    for (int i = 0; i < n; i++) sum += m->g[i];
+    const float g = sum / (float)n;
+    *l = m->l[old] * g;
+    *r = m->r[old] * g;
+    m->w = old;
+}
 
 /* Does this knob do anything in this mode? Where not, the screen shows "N/A"
  * (canvas.js carries the same table) and the DSP ignores turns of it.
@@ -271,9 +346,12 @@ struct rsbank *dsp_swap_rs_bank(vt_t *vt, struct rsbank *bank);
 /* Looper Save (loopsave.h): the capture the worker thread writes out, and where it goes. */
 struct loopsave *dsp_loopsave(vt_t *vt);
 /* A bank was renamed (call it BEFORE the swap of the lists): if the Presets page is on `old_name` of that engine's list, it
- * follows to `new_name` instead of falling back to Default. */
-void dsp_bank_renamed(vt_t *vt, int mangler, const char *old_name, const char *new_name);
+ * follows to `new_name` instead of falling back to Default. `bank` is VT_BANK_* (0 Resynth, 1 Mangler, 2 Spectral). */
+void dsp_bank_renamed(vt_t *vt, int bank, const char *old_name, const char *new_name);
 struct rsbank *dsp_swap_mg_bank(vt_t *vt, struct rsbank *bank);
+/* The same for Spectral's presets (the states that run Spectral). */
+int dsp_set_sp_bank(vt_t *vt, struct rsbank *bank);
+struct rsbank *dsp_swap_sp_bank(vt_t *vt, struct rsbank *bank);
 
 /* The Demo's recorded phrase (demo.h, demo_pcm_load), handed over once like the preset bank: the instance owns it from
  * then on and frees it. A second handover is refused (-1). Until it arrives, and when the module has none, the Demo

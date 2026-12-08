@@ -63,7 +63,7 @@ PARAMS = [
     flt("char5", "Char 5", 0, 1, 0.01, 0.5, "%"),
     # the personalities: the Mode selector page writes `engine`; the vf_* params are the Voice FX page,
     # the hm_* params (after vf_preset) the Resynth engine's
-    enum("engine", "Engine", ["Vocoder", "Synth Voice", "Resynth", "Mangler"], 0),
+    enum("engine", "Engine", ["Vocoder", "Synth Voice", "Resynth", "Mangler", "Spectral"], 0),
     flt("vf_vowel", "Vowel", 0, 1, 0.01, 0.0, "%"),         # A E I O U sweep
     flt("vf_tract", "Tract", 0, 1, 0.01, 0.5, "%"),         # formant scale / gender
     flt("vf_peak", "Peak", 0, 1, 0.01, 0.5, "%"),           # formant Q
@@ -96,7 +96,7 @@ HM_EXTRA = [
     enum("hm_key", "Key", KEYS, 0),
     enum("hm_scale", "Scale", ["Major", "Minor", "Chromatic", "Custom"], 0),   # Custom = the preset's own note mask (hm_mask)
     flt("hm_mask", "Notes", 0, 4095, 1, 2741),                                  # tuning_auto_notes, bit pc (2741 = C major)
-    enum("hm_scale_hold", "Hold Scale", ["Off", "On"], 1),                      # On: a preset keeps your Key / Scale / Notes (set and forget)
+    enum("hm_scale_hold", "Hold Scale", ["Off", "On"], 1),                      # On: a preset keeps your Key / Scale / Notes, and Spectral's Root / Scale (set and forget)
     enum("hm_autolevel", "Auto Level", ["Off", "On"], 1),                       # On: the output leveller holds every preset at one loudness
     enum("hm_midi_idle", "No Pad", ["Tune", "Silent"], 0),                      # MIDI mode with no pad held: keep tuning to the scale, or go silent (the reference)
     flt("hm_mic_gate", "Mic Gate", -72, -24, 1, -42, "dB"),                    # the voice gate on the raw input (Resynth runs Auto): lower for a quiet voice
@@ -127,7 +127,30 @@ MG = [
     flt("mg_width", "Width", 0.1, 10, 0.1, 10, "oct"),
     flt("mg_volume", "Volume", -24, 12, 0.5, 0, "dB"),
 ]
-PARAMS += HM + HM_EXTRA + MG + [
+# ---- Spectral (src/dsp/spectral.c, sp_osc.c; modelled on the reference): an LPC vocoder with a synth carrier.
+SP = [
+    enum("sp_character", "Character", ["Unison", "Choral", "Contour", "Oracle", "Poly-Sync", "Pulsar", "Harmonic", "Vocoid",
+                                       "Droid", "Mecha", "Corrupt", "Static", "Liquid", "Alloy", "Data"], 0),   # the carrier: Natural, Synthetic, Texture
+    flt("sp_shape", "Shape", 0, 1, 0.01, 0, "%"),                           # the Character's two macros
+    flt("sp_color", "Color", 0, 1, 0.01, 0.5, "%"),
+    flt("sp_formant", "Formant", -24, 24, 0.1, 0, "st"),                    # the voice's envelope moved up / down
+    flt("sp_resolution", "Resolution", 0, 1, 0.01, 1, "%"),                 # how fine the envelope is (the all-pole order)
+    enum("sp_harmony", "Harmony", ["Off", "Octave", "5th", "Oct+5th", "Maj Triad", "Min Triad", "7th", "MIDI Pads", "Preset"], 0),
+    enum("sp_freeze", "Freeze", ["Off", "Hold", "1/4", "1/8", "1/16", "1/2", "1/1"], 0),  # hold the envelope and pitch, or a new snapshot on the beat grid
+    flt("sp_mix", "Mix", 0, 1, 0.01, 1, "%"),
+    enum("sp_root", "Root", KEYS, 0),
+    enum("sp_scale", "Scale", ["Chromatic", "Major", "Minor", "Pentatonic", "Dorian"], 0),
+    flt("sp_retune", "Retune", 0, 1, 0.01, 1, "%"),                         # the share of the distance to the scale note removed
+    flt("sp_speed", "Speed", 0, 250, 1, 25, "ms"),
+    flt("sp_tilt", "Tilt", -1, 1, 0.01, 0),                                 # Sculpt: +-6 dB per octave about 1 kHz
+    flt("sp_breath", "Breath", 0, 1, 0.01, 1, "%"),                         # noise for the unvoiced sounds
+    flt("sp_width", "Width", 0, 1, 0.01, 0.5, "%"),
+    flt("sp_detune", "Detune", 0, 1, 0.01, 0, "%"),
+    flt("sp_pitch", "Pitch", -24, 24, 0.1, 0, "st"),
+    flt("sp_blur", "Blur", 0, 1, 0.01, 0, "%"),                             # the envelope smeared over time (100 % holds it)
+    flt("sp_volume", "Volume", -24, 12, 0.5, 0, "dB"),
+]
+PARAMS += HM + HM_EXTRA + MG + SP + [
     # performance toggles (not saved in "state")
     enum("freeze", "Loop", ["Off", "On"], 0),                  # Freeze (src/dsp/freeze.h): play the kept take; never records
     enum("freeze_rec", "Rec", ["Off", "Rec"], 0),              # record a new take (the old loop is kept until it completes); never plays
@@ -169,7 +192,14 @@ _sv["viz"] = {"kind": "custom:tinyvoice_save", "group": "save", "role": "a", "ex
 
 # Latch (MORE knob 6) draws its own value: On / Off in the modes it acts in
 # (Robot, Chords, Prism, Nightcall, Harmony), a dimmed "---" in the others.
-next(x for x in PARAMS if x["key"] == "latch")["viz"] = {"kind": "custom:tinyvoice_latch", "group": "latch", "role": "a", "extra_keys": ["mode", "engine", "hm_tuning_mode", "mg_notes"]}   # Resynth: MIDI mode; Mangler: Pads
+next(x for x in PARAMS if x["key"] == "latch")["viz"] = {"kind": "custom:tinyvoice_latch", "group": "latch", "role": "a", "extra_keys": ["mode", "engine", "hm_tuning_mode", "mg_notes", "sp_harmony"]}   # Resynth: MIDI mode; Mangler: Pads; Spectral: MIDI Pads
+
+# Spectral's Main knobs 1-3 (Character, Shape, Color) are spanned by one picture: the Character, its family (Natural /
+# Synthetic / Texture), Freeze's setting and the voice's 16-band envelope (custom:tinyvoice_spectral; the bands ride on
+# `scope`). The knobs under it still turn, like the Freeze banner's.
+for role, k in zip(["a", "b", "c"], ["sp_character", "sp_shape", "sp_color"]):
+    next(x for x in PARAMS if x["key"] == k)["viz"] = {"kind": "custom:tinyvoice_spectral", "group": "spectral", "role": role,
+                                                       "extra_keys": ["scope", "sp_freeze"] if role == "a" else ["scope"]}
 
 # Knobs that do nothing in some modes draw their own value (a dimmed "N/A"
 # where they are inert): Key, Scale, Retune, Glide, Beauty (all on PITCH). Same
@@ -224,6 +254,11 @@ RS_NOTES = ["hm_tuning_duophonic", "hm_pitch_mono", "hm_pitch_duo", "latch", "hm
 MG_MAIN   = ["mg_shift", "mg_pitch", "mg_formant", "mg_voices", "mg_detune", "mg_time", "mg_grain", "mg_mix"]
 MG_MORE   = ["mg_notes", "mg_chord", "mg_mono", "mg_fix", "mg_snap", "mg_scatter", "mg_smear", "mg_wide"]
 MG_FILTER = ["mg_filter", "mg_freq", "mg_width", "mg_gjitter", "mg_volume", "hm_mic_gate", "latch", "demo"]
+# Spectral: Main (the eight the reference puts up front), Setup (the scale and the retune, Tilt, the carrier's stereo),
+# More (Pitch, Blur, Volume and the live-play knobs), Looper, and the presets.
+SP_MAIN  = ["sp_character", "sp_shape", "sp_color", "sp_formant", "sp_resolution", "sp_harmony", "sp_freeze", "sp_mix"]
+SP_SETUP = ["sp_root", "sp_scale", "sp_retune", "sp_speed", "sp_tilt", "sp_breath", "sp_width", "sp_detune"]
+SP_MORE  = ["sp_pitch", "sp_blur", "sp_volume", "hm_mic_gate", "latch", "demo"]
 MENU_ONLY = {}
 
 # Resynth's Presets page, drawn by canvas.js (drawPage) instead of the host's stock browser, so a long imported name
@@ -244,7 +279,7 @@ out = []
 a = out.append
 a("{")
 for k, v in [("id", "tinyvoice"), ("name", "TinyVoice"), ("abbrev", "TVO"), ("version", "1.5.1"),
-             ("description", "Four engines for the voice: a 13-mode vocoder and voice transformer (Robot, Snap, Chords, Prism, Tape, Nightcall, Scream, Dalek, HardTune, Harmony, Walkie, Morph, Double), Synth Voice (gives a synth a voice with vowel formants; one page, presets) Resynth (hard tuning and harmonic resynthesis with a wavetable synth; imports the reference presets) and Mangler (a multi-voice pitch and formant shifter: unison, spread, chords from the pads, a filter)"),
+             ("description", "Five engines for the voice: a 13-mode vocoder and voice transformer (Robot, Snap, Chords, Prism, Tape, Nightcall, Scream, Dalek, HardTune, Harmony, Walkie, Morph, Double), Synth Voice (gives a synth a voice with vowel formants; one page, presets) Resynth (hard tuning and harmonic resynthesis with a wavetable synth; imports the reference presets) Mangler (a multi-voice pitch and formant shifter: unison, spread, chords from the pads, a filter) and Spectral (an LPC vocoder with 15 synth carriers: your voice's envelope on a synth, retuned, in harmony, frozen on the beat)"),
              ("author", "Mat Taylor"), ("dsp", "tinyvoice.so"), ("api_version", 2), ("component_type", "audio_fx")]:
     a("    %s: %s," % (json.dumps(k), json.dumps(v)))
 a('    "capabilities": {')
@@ -255,7 +290,7 @@ a('        "midi_in": true,')
 a('        "ui_hierarchy": {')
 # `modes` + `mode_param`: the host adds its own Mode page (writes `engine`), and the
 # active mode's level is the walk root. Level names are the modes, lower case.
-a('            "modes": ["vocoder", "synth voice", "resynth", "mangler"],')
+a('            "modes": ["vocoder", "synth voice", "resynth", "mangler", "spectral"],')
 a('            "mode_param": "engine",')
 a('            "levels": {')
 a('                "vocoder": {')
@@ -322,7 +357,23 @@ a('                    "params": %s' % line(MG_MAIN + ["rs_presets_page", {"leve
                                                       {"level": "mg_looper", "label": "Looper"}, {"level": "mg_bank", "label": "Bank"}]))
 a('                },')
 for name, label, keys, last in [("mg_more", "More", MG_MORE, False), ("mg_filter", "Filter", MG_FILTER, False),
-                                ("mg_looper", "Looper", LOOPER, False), ("mg_bank", "Bank", RS_BANK, True)]:
+                                ("mg_looper", "Looper", LOOPER, False), ("mg_bank", "Bank", RS_BANK, False)]:
+    a('                "%s": {' % name)
+    a('                    "label": "%s",' % label)
+    a('                    "knobs": %s,' % line(keys))
+    a('                    "params": %s' % line(keys))
+    a('                }%s' % ("" if last else ","))
+a('                "spectral": {')
+a('                    "name": "Spectral",')
+a('                    "list_param": "rs_preset",')           # the Presets page: the Spectral bank while the engine is Spectral (dsp.c rs_bank_of)
+a('                    "count_param": "rs_preset_count",')
+a('                    "name_param": "rs_preset_name",')
+a('                    "knobs": %s,' % line(SP_MAIN))
+a('                    "params": %s' % line(SP_MAIN + ["rs_presets_page", {"level": "sp_setup", "label": "Setup"}, {"level": "sp_more", "label": "More"},
+                                                      {"level": "sp_looper", "label": "Looper"}, {"level": "sp_bank", "label": "Bank"}]))
+a('                },')
+for name, label, keys, last in [("sp_setup", "Setup", SP_SETUP, False), ("sp_more", "More", SP_MORE, False),
+                                ("sp_looper", "Looper", LOOPER, False), ("sp_bank", "Bank", RS_BANK, True)]:
     a('                "%s": {' % name)
     a('                    "label": "%s",' % label)
     a('                    "knobs": %s,' % line(keys))

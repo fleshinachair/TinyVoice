@@ -13,6 +13,10 @@ typedef struct {
     int   nmax;
     float cs[FFT_MAX_N / 2];   /* cos(2 pi k / nmax) */
     float sn[FFT_MAX_N / 2];   /* sin(2 pi k / nmax) */
+    /* each stage's twiddles in a row (stage len: [len/2 + k], k < len/2), so the butterflies read them contiguously
+     * and vectorise: the strided reads of cs/sn cost a 1024-point transform ~17k cycles (2026-12-08) */
+    float tr[FFT_MAX_N];       /* cos(2 pi k / len) */
+    float ti[FFT_MAX_N];       /* sin(2 pi k / len) */
 } fft_t;
 
 void fft_init(fft_t *f, int nmax);

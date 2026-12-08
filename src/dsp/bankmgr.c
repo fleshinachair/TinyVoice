@@ -208,7 +208,10 @@ static int run_command(bankmgr_t *bm, char *cmd, char *msg, size_t msg_n)
     char *nl = strchr(f[3], '\n');                                 /* the name ends at its newline (or at the end) */
     if (nl) { *nl = '\0'; f[4] = nl + 1; }
     const char *op = f[0], *engine = f[1], *bank = f[2], *name = f[3], *payload = f[4] ? f[4] : "";
-    if (strcmp(engine, "resynth") != 0 && strcmp(engine, "mangler") != 0) { snprintf(msg, msg_n, "error: unknown engine"); return -1; }
+    if (strcmp(engine, "resynth") != 0 && strcmp(engine, "mangler") != 0 && strcmp(engine, "spectral") != 0) {
+        snprintf(msg, msg_n, "error: unknown engine");
+        return -1;
+    }
     if (!bm->root[0]) { snprintf(msg, msg_n, "error: no folder for banks"); return -1; }
     if (!rsbank_bank_name_ok(bank)) {
         snprintf(msg, msg_n, "error: a bank name is 1-40 letters, digits, spaces or . _ - ( ) & + ' (not one of the fixed banks)");
@@ -240,7 +243,8 @@ static int run_command(bankmgr_t *bm, char *cmd, char *msg, size_t msg_n)
         if (!is_dir(bdir)) { snprintf(msg, msg_n, "error: no bank named %s", bank); return -1; }
         if (is_dir(ndir) && strcmp(bank, name) != 0) { snprintf(msg, msg_n, "error: there is a bank named %s already", name); return -1; }
         if (rename(bdir, ndir) != 0) { snprintf(msg, msg_n, "error: cannot rename the bank"); return -1; }
-        dsp_bank_renamed(bm->vt, strcmp(engine, "mangler") == 0, bank, name);                     /* (before the lists are swapped) */
+        dsp_bank_renamed(bm->vt, strcmp(engine, "mangler") == 0 ? VT_BANK_MANGLER : strcmp(engine, "spectral") == 0 ? VT_BANK_SPECTRAL : VT_BANK_RESYNTH,
+                         bank, name);                     /* (before the lists are swapped) */
         snprintf(msg, msg_n, "ok: %s is now %s", bank, name);
         return 0;
     }
@@ -310,13 +314,16 @@ static void bury(bankmgr_t *bm, rsbank_t *old)
 
 static void reload(bankmgr_t *bm)
 {
-    char rdir[BM_PATH], mdir[BM_PATH];
+    char rdir[BM_PATH], mdir[BM_PATH], sdir[BM_PATH];
     snprintf(rdir, sizeof rdir, "%s/resynth", bm->root);
     snprintf(mdir, sizeof mdir, "%s/mangler", bm->root);
+    snprintf(sdir, sizeof sdir, "%s/spectral", bm->root);
     rsbank_t *r = rsbank_load_full("resynth", bm->dflt, bm->imported, bm->root[0] ? rdir : NULL);
     if (r) bury(bm, dsp_swap_rs_bank(bm->vt, r));
     rsbank_t *m = rsbank_load_full("mangler", bm->dflt, bm->imported, bm->root[0] ? mdir : NULL);
     if (m) bury(bm, dsp_swap_mg_bank(bm->vt, m));
+    rsbank_t *sb = rsbank_load_full("spectral", bm->dflt, bm->imported, bm->root[0] ? sdir : NULL);
+    if (sb) bury(bm, dsp_swap_sp_bank(bm->vt, sb));
     atomic_fetch_add_explicit(&bm->rev, 1u, memory_order_release);
 }
 

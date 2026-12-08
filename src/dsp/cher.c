@@ -42,6 +42,11 @@ static const unsigned short k_scale_mask[] = {
     (1<<0)|(1<<2)|(1<<3)|(1<<5)|(1<<7)|(1<<9)|(1<<10),      /* Dorian */
 };
 
+unsigned cher_scale_mask(int scale)
+{
+    return scale >= 0 && scale < (int)(sizeof k_scale_mask / sizeof k_scale_mask[0]) ? k_scale_mask[scale] : 0u;
+}
+
 static int note_allowed(int note, int root, int scale)
 {
     int pc = ((note - root) % 12 + 12) % 12;
@@ -83,8 +88,20 @@ int cher_mpm(const float *x, int n, float fs, float fmin, float fmax,
     for (int j = 0; j < n; j++) m += 2.0f * x[j] * x[j];
     for (int tau = 0; tau <= tau_max + 1; tau++) {
         if (tau > 0) m -= x[tau - 1] * x[tau - 1] + x[n - tau] * x[n - tau];
-        float r = 0.0f;
-        for (int j = 0; j < n - tau; j++) r += x[j] * x[j + tau];
+        /* Sixteen sums side by side: one running sum is a chain of dependent adds the compiler may not reorder (no
+         * -ffast-math), and this loop was ~0.4 ms of every other block on the Move, enough to make it miss its
+         * deadline (2026-12-08). Laid out as lanes, it becomes four 4-wide multiply-adds. The order of the adds
+         * changes, the sum does not (to rounding). */
+        const float *b = x + tau;
+        const int len = n - tau;
+        float acc[16] = {0.0f};
+        int j = 0;
+        for (; j + 16 <= len; j += 16)
+            for (int k = 0; k < 16; k++) acc[k] += x[j + k] * b[j + k];
+        for (int k = 0; k < 8; k++) acc[k] += acc[k + 8];
+        for (int k = 0; k < 4; k++) acc[k] += acc[k + 4];
+        float r = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+        for (; j < len; j++) r += x[j] * b[j];
         nsdf[tau] = m > 1e-9f ? 2.0f * r / m : 0.0f;
     }
 

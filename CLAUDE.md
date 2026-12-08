@@ -1,6 +1,6 @@
 # TinyVoice
 
-Schwung `audio_fx` module for Ableton Move: a vocal processor with four engines (Vocoder, Voice FX, Resynth, Mangler), 13 modes in the Mode list, a home page of eight knobs (VOICE) and PITCH, MORE and LOOPER pages. Freeze is a 16 s looper on the input; Demo is a built-in sung phrase. No delay or reverb (the chain has its own).
+Schwung `audio_fx` module for Ableton Move: a vocal processor with five engines (Vocoder, Voice FX, Resynth, Mangler, Spectral), 13 modes in the Mode list, a home page of eight knobs (VOICE) and PITCH, MORE and LOOPER pages. Freeze is a 16 s looper on the input; Demo is a built-in sung phrase. No delay or reverb (the chain has its own).
 
 Module id `tinyvoice`, library `tinyvoice.so`, archive `build/TinyVoice.tar.gz`, include guards `TINYVOICE_*`, widget kinds `custom:tinyvoice_*`, C prefix `vt_` / `VT_`.
 
@@ -22,7 +22,7 @@ Module id `tinyvoice`, library `tinyvoice.so`, archive `build/TinyVoice.tar.gz`,
 ## Where to look (read on demand)
 - `docs/modes.md` - the 13-mode roster and the source layout
 - `docs/signal-flow.md` - `dsp_process_block_f` end to end
-- `docs/voice-fx.md`, `docs/resynth.md`, `docs/mangler.md` - the second, third and fourth engines
+- `docs/voice-fx.md`, `docs/resynth.md`, `docs/mangler.md`, `docs/spectral.md` - the second to fifth engines
 - `docs/parameters.md` - parameter pages (may be stale; the generator is authoritative)
 - `docs/engine-notes.md` - per-engine tuning notes and the v1.0.0 engines
 - `docs/screen-oled.md` - OLED and `canvas.js` behaviour

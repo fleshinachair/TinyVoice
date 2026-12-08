@@ -154,6 +154,10 @@ int   cher_mpm(const float *x, int n, float fs, float fmin, float fmax,
  * kept if it is nearly as close, which stops flicker at note boundaries. */
 int   cher_quantize(float midi, int root, int scale, int prev_note);
 
+/* The scale's notes as a 12-bit mask relative to its root (bit 0 = the root):
+ * 0 Chromatic, 1 Major, 2 Minor, 3 Pentatonic, 4 Dorian; 0 for any other index. */
+unsigned cher_scale_mask(int scale);
+
 float cher_hz_to_midi(float hz);
 float cher_midi_to_hz(float midi);
 

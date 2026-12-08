@@ -589,5 +589,37 @@ check(ov.widgetKinds["custom:tinyvoice_save"] && typeof ov.widgetKinds["custom:t
     check(["Off", "Save", "Saved", "Failed"].every((v) => runSv(v, 0).outOfBounds === 0), "save cell: inside the frame");
 }
 
+// ---- Spectral's picture (Main knobs 1-3: Character, Shape, Color) ----
+check(ov.widgetKinds["custom:tinyvoice_spectral"] && typeof ov.widgetKinds["custom:tinyvoice_spectral"].draw === "function", "registers custom:tinyvoice_spectral");
+{
+    const drawSp = ov.widgetKinds["custom:tinyvoice_spectral"].draw;
+    const runSp = (values, Wf = 96) => { const k = fzCtx(Wf); drawSp(k, { values, nowMs: 50000 }); return k; };
+    const rising = Array.from({ length: 16 }, (_, i) => i * 16);
+    const sc = scope(16, 0, 0, 0, 220, 220, 0, rising);
+    let k = runSp({ sp_character: "Poly-Sync", sp_freeze: "Off", scope: sc });
+    check(texts(k)[0] === "S" && texts(k)[1] === "Poly-Sync" && texts(k).length === 2, `spectral: family S and the name (${texts(k).join("|")})`);
+    check(k.outOfBounds === 0 && !overlaps(k), "spectral: inside the frame, nothing overlaps");
+    const curveX = k.runs[1].x + k.runs[1].w + 3;
+    let firstY = -1, lastY = -1;
+    for (let j = 0; j < 15; j++) { if (firstY < 0 && k.px[j * 96 + curveX]) firstY = j; if (lastY < 0 && k.px[j * 96 + 95]) lastY = j; }
+    check(firstY > lastY && lastY >= 0, `spectral: the curve rises left to right with the bands (${firstY} -> ${lastY})`);
+    k = runSp({ sp_character: 12, sp_freeze: "1/8", scope: sc });
+    check(texts(k)[0] === "T" && texts(k)[1] === "Liquid" && texts(k)[2] === "1/8", `spectral: Texture, Liquid, the Freeze tag (${texts(k).join("|")})`);
+    check(k.outOfBounds === 0 && !overlaps(k), "spectral: with the tag, inside the frame, nothing overlaps");
+    k = runSp({ sp_character: "Choral", sp_freeze: "Hold" });
+    check(texts(k)[0] === "N" && texts(k)[2] === "HOLD" && k.outOfBounds === 0, "spectral: Natural, HOLD, no scope read yet");
+    for (const n of T.SP_CHARS) for (const f of ["Off", "Hold", "1/16"]) for (const w of [64, 96]) {
+        const kk = runSp({ sp_character: n, sp_freeze: f, scope: sc }, w);
+        check(kk.outOfBounds === 0 && !overlaps(kk), `spectral: ${n} / ${f} at ${w} px fits`);
+    }
+}
+// Latch in Spectral acts with Harmony = MIDI Pads only
+{
+    const k1 = ltCtx(32), k2 = ltCtx(32);
+    T.drawLatch(k1, { values: { engine: "Spectral", sp_harmony: "Off", latch: "On" } });
+    T.drawLatch(k2, { values: { engine: "Spectral", sp_harmony: "MIDI Pads", latch: "On" } });
+    check(k1.runs[0].t === "---" && k2.runs[0].t === "On", "latch: Spectral acts in MIDI Pads only");
+}
+
 console.log(`canvas.js: ${checks} checks, ${failures} failed`);
 process.exit(failures ? 1 : 0);

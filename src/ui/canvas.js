@@ -319,11 +319,13 @@ import * as HOST_RENDER from "/data/UserData/schwung/shared/param_pages/render_p
         const W = ctx.width, H = ctx.height;
         const tw = (s) => (typeof ctx.textWidth === "function" ? ctx.textWidth(s) : s.length * 6);
         const ty = Math.max(0, Math.min(H - TEXT_H, Math.floor((H - TEXT_H - 3) / 2)));
-        const engine = optName(values.engine, ["Vocoder", "Synth Voice", "Resynth", "Mangler"], null);
+        const engine = optName(values.engine, ["Vocoder", "Synth Voice", "Resynth", "Mangler", "Spectral"], null);
         const mode = optName(values.mode, MODES, null);
         const notes = optName(values.mg_notes, ["Normal", "Pads", "Chord"], null);     /* Mangler: Latch holds the pads, so it acts in Pads */
+        const harm = optName(values.sp_harmony, ["Off", "Octave", "5th", "Oct+5th", "Maj Triad", "Min Triad", "7th", "MIDI Pads", "Preset"], null);   /* Spectral: in MIDI Pads */
         const na = engine === "Resynth" ? RS_ACTS.latch((k) => values[k]) === false :
-                   engine === "Mangler" ? !!notes && notes !== "Pads" : !!mode && LATCH_MODES.indexOf(mode) < 0;
+                   engine === "Mangler" ? !!notes && notes !== "Pads" :
+                   engine === "Spectral" ? !!harm && harm !== "MIDI Pads" : !!mode && LATCH_MODES.indexOf(mode) < 0;
         if (na) {
             const txt = "---", x = Math.max(0, Math.floor((W - tw(txt)) / 2));
             ctx.print(x, ty, txt, 1);
@@ -662,6 +664,65 @@ import * as HOST_RENDER from "/data/UserData/schwung/shared/param_pages/render_p
         }
     }
 
+    /* custom:tinyvoice_spectral spans Spectral's Main knobs 1-3 (Character, Shape, Color): the Character's family as an
+     * inverted letter (N Natural, S Synthetic, T Texture), its name, Freeze's setting as an inverted tag when it is on, and
+     * the voice's spectral envelope as a 16-point curve (the bands ride on `scope`, low to high, left to right). The knobs
+     * under it still turn; their values show in the header while touched. */
+    const SP_CHARS = ["Unison", "Choral", "Contour", "Oracle", "Poly-Sync", "Pulsar", "Harmonic", "Vocoid",
+                      "Droid", "Mecha", "Corrupt", "Static", "Liquid", "Alloy", "Data"];
+    const SP_SHORT = { "Poly-Sync": ["Poly-Sync", "PolySync", "PSync"], Harmonic: ["Harmonic", "Harmnc"], Corrupt: ["Corrupt", "Crupt"] };
+    const SP_FREEZE = ["Off", "Hold", "1/4", "1/8", "1/16", "1/2", "1/1"];
+    const spFamily = (i) => (i <= 3 ? "N" : i <= 9 ? "S" : "T");
+    function drawSpectral(ctx, payload) {
+        const p = payload || {};
+        const values = p.values || {};
+        const now = typeof p.nowMs === "number" ? p.nowMs : Date.now();
+        parse(values.scope, now);
+        ease(now);
+        const W = ctx.width | 0, H = ctx.height | 0;
+        if (!(W > 16 && H > 4)) return;
+        const tw = (s) => (typeof ctx.textWidth === "function" ? ctx.textWidth(s) : s.length * 6);
+        const ty = Math.max(0, Math.min(H - TEXT_H, Math.floor((H - TEXT_H - 1) / 2)));
+        const name = optName(values.sp_character, SP_CHARS, "Unison");
+        const fz = optName(values.sp_freeze, SP_FREEZE, "Off");
+        let x = 0;
+        /* the family badge */
+        const fam = spFamily(SP_CHARS.indexOf(name));
+        const bw = tw(fam) + 3;
+        ctx.fillRect(0, Math.max(0, ty - 1), bw, Math.min(H, TEXT_H + 1), 1);
+        ctx.print(2, ty, fam, 0);
+        x = bw + 3;
+        /* the curve takes what is left after the name and the Freeze tag, at least a pixel per band */
+        const tag = fz === "Off" ? "" : fz === "Hold" ? "HOLD" : fz;
+        const tagW = tag ? tw(tag) + 4 : 0;
+        const cands = SP_SHORT[name] || [name];
+        const minCurve = 16;
+        let txt = cands[cands.length - 1];
+        for (const c of cands) if (x + tw(c) + 3 + tagW + minCurve <= W) { txt = c; break; }
+        while (txt.length > 1 && x + tw(txt) + 3 + tagW + minCurve > W) txt = txt.slice(0, -1);
+        ctx.print(x, ty, txt, 1);
+        x += tw(txt) + 3;
+        if (tag) {
+            ctx.fillRect(x, Math.max(0, ty - 1), tagW - 1, Math.min(H, TEXT_H + 1), 1);
+            ctx.print(x + 1, ty, tag, 0);
+            x += tagW + 1;
+        }
+        /* the envelope: 16 points joined, the floor dotted where there is nothing */
+        const cw = W - x;
+        if (cw < 4) return;
+        const top = 0, ch = H - 2;
+        let py = -1;
+        for (let xx = 0; xx < cw; xx++) {
+            const u = (xx / Math.max(1, cw - 1)) * 15, i = Math.min(14, Math.floor(u)), f = u - i;
+            const v = st.raw ? st.shown[i] + (st.shown[i + 1] - st.shown[i]) * f : 0;
+            const y = top + ch - Math.round((v / 255) * ch);
+            const y0 = py < 0 ? y : Math.min(py, y), y1 = py < 0 ? y : Math.max(py, y);
+            if (v > 0) ctx.fillRect(x + xx, y0, 1, y1 - y0 + 1, 1);
+            else if ((xx & 1) === 0) ctx.fillRect(x + xx, top + ch, 1, 1, 1);
+            py = y;
+        }
+    }
+
     globalThis.canvas_overlay = {
         drawPage: drawPresetPage,
         widgetKinds: {
@@ -676,8 +737,9 @@ import * as HOST_RENDER from "/data/UserData/schwung/shared/param_pages/render_p
             "custom:tinyvoice_save": { draw: drawSave, nominal: { w: 32, h: 15 } },
             "custom:tinyvoice_rsna": { draw: drawRs, nominal: { w: 32, h: 15 } },
             "custom:tinyvoice_bank": { draw: drawBank, nominal: { w: 32, h: 15 } },
+            "custom:tinyvoice_spectral": { draw: drawSpectral, nominal: { w: 96, h: 15 } },
         },
     };
     /* test seam (tests/canvas_test.mjs) */
-    globalThis.TINYVOICE_SCOPE_FOR_TEST = { draw, drawFreeze, drawLatch, drawSave, drawBeauty, drawGated, GATED, parse, loopPhase, recFill, noteName, st, drawRs, RS_ACTS, RS_DEPS, RS_META, fmtValue, drawPresetPage, wrapName, drawStock, drawBank };
+    globalThis.TINYVOICE_SCOPE_FOR_TEST = { draw, drawFreeze, drawLatch, drawSave, drawBeauty, drawGated, GATED, parse, loopPhase, recFill, noteName, st, drawRs, RS_ACTS, RS_DEPS, RS_META, fmtValue, drawPresetPage, wrapName, drawStock, drawBank, drawSpectral, SP_CHARS };
 })();

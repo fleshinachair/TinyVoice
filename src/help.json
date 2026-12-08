@@ -7,7 +7,7 @@
         "A vocal processor",
         "for your voice.",
         "",
-        "Four engines:",
+        "Five engines:",
         " Vocoder: 13 voice",
         " modes",
         " Synth Voice: a vowel",
@@ -19,6 +19,10 @@
         " Mangler: a pitch and",
         " formant shifter with",
         " unison and chords",
+        " Spectral: your voice",
+        " on 15 synth",
+        " carriers, in",
+        " harmony, frozen",
         "",
         "Pick one on the",
         "Mode page.",
@@ -114,6 +118,30 @@
             "Looper records the",
             "result: Rec, Loop."
           ]
+        },
+        {
+          "title": "Spectral setup",
+          "lines": [
+            "Source: your voice.",
+            "",
+            "Put TinyVoice after",
+            "Line In and pick",
+            "Spectral on the Mode",
+            "page. Sing or talk:",
+            "a synth plays your",
+            "words, retuned to",
+            "the scale.",
+            "",
+            "Harmony adds voices;",
+            "MIDI Pads: the pads",
+            "you hold are the",
+            "notes. Preset: a",
+            "converted preset's",
+            "own four voices.",
+            "",
+            "Looper records the",
+            "result: Rec, Loop."
+          ]
         }
       ]
     },
@@ -129,7 +157,9 @@
             "",
             "Pitch: Key, Scale,",
             "Retune, Glide and a",
-            "pitch display.",
+            "pitch display. Key",
+            "and Scale carry to",
+            "Resynth, Spectral.",
             "",
             "More: Spread, Tone,",
             "Gate, Latch, Beauty,",
@@ -542,6 +572,11 @@
             "presets keep your",
             "Key and Scale; turn",
             "it off to use theirs.",
+            "Key and Scale turned",
+            "here carry to the",
+            "Vocoder and Spectral",
+            "(Custom: if it is a",
+            "scale they have).",
             "Note: one note (Duo",
             "adds a second).",
             "MIDI: the pads you",
@@ -712,6 +747,124 @@
             "script) and sent to",
             "the Move, chord",
             "slots included.",
+            "Your own banks: made",
+            "on the Remote UI, as",
+            "on Resynth.",
+            "Demo plays Default",
+            "presets, 4 bars each."
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Spectral",
+      "children": [
+        {
+          "title": "Pages",
+          "lines": [
+            "Main: Character,",
+            "Shape, Color,",
+            "Formant, Resolution,",
+            "Harmony, Freeze, Mix.",
+            "Setup: Root, Scale,",
+            "Retune, Speed, Tilt,",
+            "Breath, Width,",
+            "Detune.",
+            "More: Pitch, Blur,",
+            "Volume, Mic Gate,",
+            "Latch, Demo.",
+            "Looper: Rec, Loop,",
+            "Length, Save.",
+            "Presets: first page.",
+            "Bank: last page."
+          ]
+        },
+        {
+          "title": "Characters",
+          "lines": [
+            "The synth under your",
+            "voice. Natural:",
+            "Unison, Choral,",
+            "Contour, Oracle.",
+            "Synthetic: Poly-Sync,",
+            "Pulsar, Harmonic,",
+            "Vocoid, Droid, Mecha.",
+            "Texture: Corrupt,",
+            "Static, Liquid,",
+            "Alloy, Data.",
+            "",
+            "Shape and Color are",
+            "each one's own two",
+            "macros (sync, pulse,",
+            "vowel, crush...).",
+            "The screen shows the",
+            "family (N, S, T) and",
+            "your voice's",
+            "envelope."
+          ]
+        },
+        {
+          "title": "Envelope",
+          "lines": [
+            "Resolution: low is a",
+            "broad tone, high is",
+            "every formant: clear",
+            "words.",
+            "Formant moves the",
+            "voice up or down",
+            "(+-24 st).",
+            "Tilt: darker or",
+            "brighter.",
+            "Blur smears it over",
+            "time (100%: held).",
+            "Breath plays noise",
+            "for s, t, sh."
+          ]
+        },
+        {
+          "title": "Pitch and Harmony",
+          "lines": [
+            "Retune: how far to",
+            "the nearest note of",
+            "Root and Scale.",
+            "Presets keep your",
+            "Root and Scale (Hold",
+            "Scale, Resynth's",
+            "Pitch page). Root",
+            "and Scale carry to",
+            "Vocoder and Resynth.",
+            "Speed: how fast",
+            "(0 ms: hard steps).",
+            "Pitch moves it all.",
+            "",
+            "Harmony: Octave, 5th,",
+            "Oct+5th, triads, 7th",
+            "add voices; MIDI",
+            "Pads plays the pads",
+            "you hold (Latch",
+            "keeps them)."
+          ]
+        },
+        {
+          "title": "Freeze",
+          "lines": [
+            "Hold keeps the",
+            "envelope and pitch:",
+            "the synth drones on",
+            "after you stop.",
+            "1/16 to 1/1 take",
+            "a new snapshot on",
+            "the beat (Move's",
+            "tempo): a rhythmic",
+            "stutter of your",
+            "voice.",
+            "Off: it follows you."
+          ]
+        },
+        {
+          "title": "Presets",
+          "lines": [
+            "Default: 20 of ours.",
             "Your own banks: made",
             "on the Remote UI, as",
             "on Resynth.",

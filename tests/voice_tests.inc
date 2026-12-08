@@ -255,6 +255,58 @@ static void test_all_modes_numeric_safety(void)
 
 /* ----------------------------------------------------------- headroom */
 
+static void test_output_stage(void)
+{
+    /* The module's last stage (dsp.h vt_output_stage; the device build boosts by VT_OUTPUT_BOOST and looks ahead
+     * VT_OUTPUT_LOOKAHEAD, these tests build it at 1 and 1): +6 dB, nothing past -1 dBFS, peaks eased into rather than
+     * clipped off, and the limiter lets go again after a loud passage */
+    CHECK(fabs(20.0 * log10(1.9953) - 6.0) < 0.01 && fabs(20.0 * log10((double)VT_OUTPUT_CEIL) - (-1.0)) < 0.01);
+    const float boost = 1.9953f, k = 1.0f - expf(-1.0f / (0.150f * (float)VT_SAMPLE_RATE));
+    static vt_lim_t m;
+    const int n = 88;
+    float l = 0.0f, r = 0.0f;
+    vt_lim_init(&m, n, k);
+    for (int i = 0; i < n; i++) {                                    /* quiet: exactly +6 dB, n - 1 samples late */
+        l = i == 0 ? 0.1f : 0.0f; r = i == 0 ? -0.2f : 0.0f;
+        vt_output_stage(&m, boost, &l, &r);
+        if (i < n - 1) CHECK(l == 0.0f && r == 0.0f);
+    }
+    CHECK(fabsf(l - 0.19953f) < 1e-5f && fabsf(r + 0.39906f) < 1e-5f);
+
+    vt_lim_init(&m, n, k);                                           /* one hot spike in a quiet tone */
+    float worst = 0.0f, step = 0.0f, prev_g = 1.0f;
+    static float in[4000];
+    for (int i = 0; i < 4000; i++) in[i] = i == 2000 ? 1.5f : 0.1f;
+    for (int i = 0; i < 4000; i++) {
+        l = r = in[i];
+        vt_output_stage(&m, boost, &l, &r);
+        worst = fmaxf(worst, fabsf(l));
+        if (i >= n - 1) {
+            const float g = l / (in[i - (n - 1)] * boost);
+            step = fmaxf(step, fabsf(g - prev_g));
+            prev_g = g;
+        }
+    }
+    CHECK(worst <= VT_OUTPUT_CEIL + 1e-5f && worst > 0.88f);
+    CHECK(step < 0.02f);                                             /* the gain ramps down over the look-ahead */
+
+    vt_lim_init(&m, n, k);
+    worst = 0.0f;
+    for (int i = 0; i < VT_SAMPLE_RATE / 2; i++) {                   /* loud (Robot peaks near 0 dBFS): held at the ceiling */
+        l = (i % 977 == 0 ? 1.8f : 0.98f) * sinf(2.0f * 3.14159265f * 220.0f * (float)i / (float)VT_SAMPLE_RATE); r = -l;
+        vt_output_stage(&m, boost, &l, &r);
+        worst = fmaxf(worst, fmaxf(fabsf(l), fabsf(r)));
+    }
+    CHECK(worst <= VT_OUTPUT_CEIL + 1e-5f && worst > 0.85f);
+    for (int i = 0; i < 2 * VT_SAMPLE_RATE; i++) { l = r = 0.05f; vt_output_stage(&m, boost, &l, &r); }
+    CHECK(m.held > 0.999f);                                          /* and lets go */
+
+    vt_lim_init(&m, 1, k);                                           /* n = 1: no delay, instant */
+    l = 0.1f; r = -0.2f;
+    vt_output_stage(&m, boost, &l, &r);
+    CHECK(fabsf(l - 0.19953f) < 1e-6f && fabsf(r + 0.39906f) < 1e-6f);
+}
+
 static void test_headroom(void)
 {
     /* The new modes keep every peak under TINYVOICE_OUTPUT_HEADROOM (-6.1 dBFS) at Level 0 dB,

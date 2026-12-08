@@ -877,9 +877,9 @@ static void test_state_roundtrip(void)
     };
     /* every saved param (not freeze, freeze_rec, freeze_save, demo, the preset index or Resynth's Glitch) off its default: the list
      * above, then every Resynth param (hm_*) by rule */
-    CHECK(sizeof set / sizeof set[0] + (VT_P_HM_WAVE - VT_P_HM_FIRST + 1) + (VT_P_MG_LAST - VT_P_MG_FIRST + 1) - 1 == VT_P_COUNT - 8);
+    CHECK(sizeof set / sizeof set[0] + (VT_P_HM_WAVE - VT_P_HM_FIRST + 1) + (VT_P_MG_LAST - VT_P_MG_FIRST + 1) + (VT_P_SP_LAST - VT_P_SP_FIRST + 1) - 1 == VT_P_COUNT - 8);
     for (size_t i = 0; i < sizeof set / sizeof set[0]; i++) CHECK(dsp_set_param(a, set[i][0], set[i][1]) == 0);
-    for (int id = VT_P_HM_FIRST; id <= VT_P_MG_LAST; id++) {       /* Resynth's, then Mangler's (the Move-side extras between are in the first range) */
+    for (int id = VT_P_HM_FIRST; id <= VT_P_SP_LAST; id++) {       /* Resynth's, Mangler's, Spectral's (the Move-side extras between are in the first range) */
         const vt_param_def *d = dsp_param_def(id);
         char v[32];
         if (d->transient) continue;
@@ -1162,8 +1162,9 @@ static void test_module_json_matches_params(void)
             const char *o = js_elem(cp, i);
             if (o && js_get(o, "viz")) declared++;
         }
-        CHECK(declared == 12 + 18);                              /* the scope's 3, Freeze banner's 3 (Rec, Loop, Length), Looper Save's 1, Latch's 1, Key/Scale/Retune/Glide/Beauty 5;
-                                                                    Resynth's N/A knobs 17 (custom:tinyvoice_rsna: tests/canvas_test.mjs); the Bank knob is a plain enum */
+        CHECK(declared == 12 + 18 + 3);                          /* the scope's 3, Freeze banner's 3 (Rec, Loop, Length), Looper Save's 1, Latch's 1, Key/Scale/Retune/Glide/Beauty 5;
+                                                                    Resynth's N/A knobs 17 (custom:tinyvoice_rsna: tests/canvas_test.mjs); Spectral's picture 3
+                                                                    (Character, Shape, Color: custom:tinyvoice_spectral); the Bank knob is a plain enum */
         {   /* Looper Save is a trigger the host fires with a click (option 1, "Save", by name), never a knob to scrub */
             int found = 0;
             for (int i = 0; i < js_arr_len(cp); i++) {
@@ -1260,25 +1261,27 @@ static void test_module_json_matches_params(void)
     /* the two personalities: `modes` names the root levels, `mode_param` is the param the host's Mode page writes */
     const char *uih = js_get(caps, "ui_hierarchy");
     const char *modes_arr = js_get(uih, "modes");
-    CHECK(modes_arr && js_arr_len(modes_arr) == 4);
+    CHECK(modes_arr && js_arr_len(modes_arr) == 5);
     CHECK(js_str(js_get(uih, "mode_param"), s, sizeof s) && strcmp(s, "engine") == 0);
     CHECK(modes_arr && js_str(js_elem(modes_arr, 0), s, sizeof s) && strcmp(s, "vocoder") == 0);
     CHECK(modes_arr && js_str(js_elem(modes_arr, 1), s, sizeof s) && strcmp(s, "synth voice") == 0);
     CHECK(modes_arr && js_str(js_elem(modes_arr, 2), s, sizeof s) && strcmp(s, "resynth") == 0);
     CHECK(modes_arr && js_str(js_elem(modes_arr, 3), s, sizeof s) && strcmp(s, "mangler") == 0);
+    CHECK(modes_arr && js_str(js_elem(modes_arr, 4), s, sizeof s) && strcmp(s, "spectral") == 0);
     {   /* the engine param's options are those mode names in the host's own spelling (case aside), so its Mode page commits a value the DSP takes */
         const vt_param_def *ed = dsp_param_def(VT_P_ENGINE);
-        CHECK(ed && ed->type == VT_PTYPE_ENUM && ed->num_options == 4);
-        CHECK(ed && vt_ieq(ed->options[0], "vocoder") && vt_ieq(ed->options[1], "synth voice") && vt_ieq(ed->options[2], "resynth") && vt_ieq(ed->options[3], "mangler"));
+        CHECK(ed && ed->type == VT_PTYPE_ENUM && ed->num_options == 5);
+        CHECK(ed && vt_ieq(ed->options[0], "vocoder") && vt_ieq(ed->options[1], "synth voice") && vt_ieq(ed->options[2], "resynth") && vt_ieq(ed->options[3], "mangler")
+              && vt_ieq(ed->options[4], "spectral"));
     }
     const char *rootlv = js_get(levels, "vocoder");
     CHECK(rootlv != NULL);
     if (!rootlv) return;
 
     int nlevels = 0;
-    char names[24][32];
-    while (js_nth_member(levels, nlevels, names[nlevels], sizeof names[0]) && nlevels < 24) nlevels++;
-    CHECK(nlevels == 20);
+    char names[32][32];
+    while (nlevels < 32 && js_nth_member(levels, nlevels, names[nlevels], sizeof names[0])) nlevels++;
+    CHECK(nlevels == 25);
     CHECK(strcmp(names[0], "vocoder") == 0);
     for (int l = 1; l < nlevels && l < 5; l++) CHECK(strcmp(names[l], page_names[l - 1]) == 0);
     CHECK(strcmp(names[5], "synth voice") == 0);
@@ -1290,6 +1293,10 @@ static void test_module_json_matches_params(void)
     {   /* Mangler: its root and its pages */
         static const char *const mg_names[5] = { "mangler", "mg_more", "mg_filter", "mg_looper", "mg_bank" };
         for (int l = 0; l < 5; l++) CHECK(nlevels > 15 + l && strcmp(names[15 + l], mg_names[l]) == 0);
+    }
+    {   /* Spectral: its root and its pages */
+        static const char *const sp_names[5] = { "spectral", "sp_setup", "sp_more", "sp_looper", "sp_bank" };
+        for (int l = 0; l < 5; l++) CHECK(nlevels > 20 + l && strcmp(names[20 + l], sp_names[l]) == 0);
     }
 
     int listed_on[VT_P_COUNT] = {0}, referenced[16] = {0};
@@ -1345,7 +1352,8 @@ static void test_module_json_matches_params(void)
         CHECK(js_str(js_get(lv, "count_param"), s, sizeof s) && strcmp(s, "vf_preset_count") == 0);
         CHECK(js_str(js_get(lv, "name_param"), s, sizeof s) && strcmp(s, "vf_preset_name") == 0);
         for (int q = 0; q < nlevels; q++)                              /* (and Resynth's own, below) */
-            if (strcmp(names[q], "synth voice") != 0 && strcmp(names[q], "resynth") != 0 && strcmp(names[q], "mangler") != 0) CHECK(js_get(js_get(levels, names[q]), "list_param") == NULL);
+            if (strcmp(names[q], "synth voice") != 0 && strcmp(names[q], "resynth") != 0 && strcmp(names[q], "mangler") != 0 && strcmp(names[q], "spectral") != 0)
+                CHECK(js_get(js_get(levels, names[q]), "list_param") == NULL);
         {   /* Resynth's browser: its presets from the preset folder (rsbank.c) */
             const char *rl = js_get(levels, "resynth");
             CHECK(js_str(js_get(rl, "list_param"), s, sizeof s) && strcmp(s, "rs_preset") == 0);
@@ -1404,12 +1412,33 @@ static void test_module_json_matches_params(void)
         CHECK(js_str(js_get(ml, "list_param"), s, sizeof s) && strcmp(s, "rs_preset") == 0);
         CHECK(js_str(js_get(ml, "name_param"), s, sizeof s) && strcmp(s, "rs_preset_name") == 0);
     }
+    {   /* Spectral's pages: Main (the eight up front, in order), Setup, More, Looper, and its Bank page */
+        static const char *const sp_main[8] = { "sp_character", "sp_shape", "sp_color", "sp_formant", "sp_resolution", "sp_harmony", "sp_freeze", "sp_mix" };
+        static const char *const sp_lv[4] = { "spectral", "sp_setup", "sp_more", "sp_looper" };
+        static const int sp_n[4] = { 8, 8, 6, 4 };
+        for (int l = 0; l < 4; l++) {
+            const char *knobs = js_get(js_get(levels, sp_lv[l]), "knobs");
+            CHECK(knobs && js_arr_len(knobs) == sp_n[l]);
+            for (int k = 0; k < sp_n[l] && knobs; k++) {
+                const int id = js_str(js_elem(knobs, k), s, sizeof s) ? dsp_param_index(s) : -1;
+                CHECK(id >= 0);
+                if (l == 0) CHECK(strcmp(s, sp_main[k]) == 0);
+                if (id >= 0) listed_on[id]++;
+            }
+        }
+        const char *kb = js_get(js_get(levels, "sp_bank"), "knobs");
+        CHECK(kb && js_arr_len(kb) == 1 && js_str(js_elem(kb, 0), s, sizeof s) && strcmp(s, "rs_bank") == 0);
+        listed_on[VT_P_RS_BANK]++;
+        const char *sl = js_get(levels, "spectral");             /* its Presets browser: the same triple, listing the Spectral bank */
+        CHECK(js_str(js_get(sl, "list_param"), s, sizeof s) && strcmp(s, "rs_preset") == 0);
+        CHECK(js_str(js_get(sl, "name_param"), s, sizeof s) && strcmp(s, "rs_preset_name") == 0);
+    }
     for (int i = 0; i < VT_P_COUNT; i++) {
         const int hm = i >= VT_P_HM_FIRST && i <= VT_P_HM_WAVE;
-        int want_pages = (i == VT_P_ENGINE || i == VT_P_VF_PRESET || i == VT_P_RS_PRESET) ? 0 : (i == VT_P_DEMO ? 4 : i == VT_P_LATCH ? 3 : 1);
-        if (i == VT_P_FREEZE || i == VT_P_FREEZE_REC || i == VT_P_FREEZE_LEN || i == VT_P_FREEZE_SAVE) want_pages = 3;   /* the Looper page, on the Vocoder, Resynth and Mangler */
-        if (i == VT_P_RS_BANK) want_pages = 2;                        /* the Bank page, on Resynth and Mangler */
-        if (i == VT_P_HM_VGATE) want_pages = 2;                       /* Mic Gate: Resynth's Play page and Mangler's Filter page */
+        int want_pages = (i == VT_P_ENGINE || i == VT_P_VF_PRESET || i == VT_P_RS_PRESET) ? 0 : (i == VT_P_DEMO ? 5 : i == VT_P_LATCH ? 4 : 1);
+        if (i == VT_P_FREEZE || i == VT_P_FREEZE_REC || i == VT_P_FREEZE_LEN || i == VT_P_FREEZE_SAVE) want_pages = 4;   /* the Looper page, on the Vocoder, Resynth, Mangler and Spectral */
+        if (i == VT_P_RS_BANK) want_pages = 3;                        /* the Bank page, on Resynth, Mangler and Spectral */
+        if (i == VT_P_HM_VGATE) want_pages = 3;                       /* Mic Gate: Resynth's Play page, Mangler's Filter page, Spectral's More page */
         if (i == dsp_param_index("hm_transform")) want_pages = 2;     /* Resynth's Main and Synth pages */   /* Demo: the vocoder's More page, Voice FX's Audition and Resynth's Play */   /* `engine` is the host's Mode page, `vf_preset` its preset browser: not knobs */
         if (hm && listed_on[i] == 0) want_pages = 0;                 /* a Resynth param on the Remote UI only */
         if (listed_on[i] != want_pages) printf("  param %s listed on %d pages\n", dsp_param_def(i)->key, listed_on[i]);
@@ -4576,6 +4605,7 @@ static void test_snap_space_age(void)
 #include "voice_tests.inc"
 #include "resynth_tests.inc"
 #include "mangler_tests.inc"
+#include "spectral_tests.inc"
 #include "bankmgr_tests.inc"
 #include "loopsave_tests.inc"
 
@@ -4711,6 +4741,27 @@ int main(void)
     RUN(test_mangler_cpu);
     RUN(test_mangler_bank);
     RUN(test_mangler_demo);
+    /* Spectral (tests/spectral_tests.inc) */
+    RUN(test_spectral_characters);
+    RUN(test_spectral_retune);
+    RUN(test_spectral_harmony);
+    RUN(test_spectral_freeze);
+    RUN(test_spectral_preset_voices_eq);
+    RUN(test_spectral_movement);
+    RUN(test_spectral_state);
+    RUN(test_spectral_isolation);
+    RUN(test_spectral_numeric_safety);
+    RUN(test_spectral_cpu);
+    RUN(test_spectral_bank);
+    RUN(test_spectral_hold_scale);
+    RUN(test_spectral_autolevel);
+    RUN(test_spectral_gate_hold);
+    RUN(test_spectral_lost_pitch);
+    RUN(test_spectral_release);
+    RUN(test_engine_gate_tail);
+    RUN(test_key_scale_sync);
+    RUN(test_spectral_demo);
+    RUN(test_spectral_factory);
     RUN(test_bank_names);
     RUN(test_bank_user_folders);
     RUN(test_bankmgr_ops);
@@ -4720,6 +4771,7 @@ int main(void)
     RUN(test_midi_agnostic_modes);
     RUN(test_latency_budget);
     RUN(test_headroom);
+    RUN(test_output_stage);
     RUN(test_all_modes_numeric_safety);
 
     CHECK(g_live_allocs == 0);   /* global leak check after everything */

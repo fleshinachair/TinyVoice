@@ -201,7 +201,7 @@ Move has eight encoders in a **4 × 2 grid** (cells 1–4 on the top row, 5–8 
 
 | Knob | Control | Range | Notes |
 |---|---|---|---|
-| 1 | **Key** | C … B | Set by hand: Move doesn't pass its project key to modules. Roots Robot's and Nightcall's drone; **N/A** in Tape, Scream, Dalek, Harmony, Walkie |
+| 1 | **Key** | C … B | Set by hand: Move doesn't pass its project key to modules. Key and Scale set here are set in Resynth and Spectral too (and theirs here). Roots Robot's and Nightcall's drone; **N/A** in Tape, Scream, Dalek, Harmony, Walkie |
 | 2 | **Scale** | Chromatic, Major, Minor, Pentatonic, Dorian | Applies to the sung note, not to pads. Snap, Chords, Prism, HardTune, Morph, Double |
 | 3 | **Retune** | 0–500 ms | 0 = instant hard snap. Snap, Chords, Morph, Double |
 | 4 | **Glide** | 0–500 ms | Portamento between pad notes (and the vocoders' carrier). N/A in Tape and the transformers except HardTune |
@@ -259,7 +259,7 @@ TinyVoice defines no jog-wheel functions of its own. The jog wheel is Schwung's 
 ## Performance and DSP budget
 
 - **Zero run-time allocations.** The module makes **one** allocation when it is created (1.67 MB, of which Freeze's 16 s buffer is 1.5 MB) and frees it when it is destroyed. Nothing is allocated, locked or written to disk while audio runs: every buffer is a fixed-size member of that one structure. Both engines live in it, so switching between them costs nothing at run time.
-- **CPU, measured on a Move** (per 128-frame block; the budget is about 2.3 ms at 44.1 kHz; `scripts/smoke_on_device.sh`):
+- **CPU, measured on a Move** (per 128-frame block; TinyVoice has about 1.0 ms of each 2.9 ms block, the rest is the Move's own; `scripts/smoke_on_device.sh`):
 
   | | per block |
   |---|---|

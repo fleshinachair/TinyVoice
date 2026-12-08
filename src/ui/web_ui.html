@@ -6,7 +6,8 @@
 <title>TinyVoice</title>
 <style>
 /* TinyVoice: the Remote UI panel (move.local:7700/remote-ui), one set of panels per engine (the tabs
- * switch the engine): Vocoder (Voice, Pitch, Space / Gate / Freeze), Synth Voice (Vowel, Character), Mangler and Resynth
+ * switch the engine): Vocoder (Voice, Pitch, Space / Gate / Freeze), Synth Voice (Vowel, Character), Mangler, Spectral
+ * (Carrier, Envelope, Pitch / Harmony, Freeze / Output) and Resynth
  * (Pitch, Synthesize, Filter, Utility, Effects, Output, laid out by the plugin it is modelled on). Built from the module's own chain_params
  * (range, options): floats are dials (drag up/down, Shift for fine, wheel, arrow keys,
  * double-click = default), Off/On params are switches, short option lists are segmented
@@ -129,7 +130,7 @@ canvas{width:100%;height:96px;background:linear-gradient(#0b0d11,#07080a);border
   <span class="hint" id="hint">connecting…</span>
   <div class="sp"></div>
   <div class="seg tabs" id="tabs" title="The engine TinyVoice runs">
-    <button data-e="Vocoder">Vocoder</button><button data-e="Synth Voice">Synth Voice</button><button data-e="Resynth">Resynth</button><button data-e="Mangler">Mangler</button>
+    <button data-e="Vocoder">Vocoder</button><button data-e="Synth Voice">Synth Voice</button><button data-e="Resynth">Resynth</button><button data-e="Mangler">Mangler</button><button data-e="Spectral">Spectral</button>
   </div>
   <select class="bank" id="bankSeg" aria-label="Preset bank" title="The banks of this engine: Default (shipped with TinyVoice), Imported (everything you imported or saved in My Presets) and, after those, your own. Each engine has banks of its own.">
     <option>Default</option><option>Imported</option>
@@ -158,6 +159,7 @@ canvas{width:100%;height:96px;background:linear-gradient(#0b0d11,#07080a);border
 <div class="grid hide" id="gridF"></div>
 <div class="grid hide" id="gridR"></div>
 <div class="grid hide" id="gridM"></div>
+<div class="grid hide" id="gridS"></div>
 </div>
 <div id="toast"></div>
 
@@ -231,6 +233,10 @@ var FMT = {
   mg_grain: function (v) { return Math.round(v) + " Hz"; },
   mg_freq: function (v) { return fmtHz(v); },
   mg_width: function (v) { return v.toFixed(1) + " oct"; },
+  sp_formant: function (v) { return (v > 0 ? "+" : "") + v.toFixed(1) + " st"; },
+  sp_pitch: function (v) { return (v > 0 ? "+" : "") + v.toFixed(1) + " st"; },
+  sp_speed: function (v) { return Math.round(v) + " ms"; },
+  sp_tilt: function (v) { var d = 6 * v; return (d > 0.05 ? "+" : "") + d.toFixed(1) + " dB/oct"; },
   vf_vowel: function (v) { var L = ["A", "E", "I", "O", "U"], q = v * 4, i = Math.min(3, Math.floor(q)), t = q - i; return t < 0.12 ? L[i] : t > 0.88 ? L[i + 1] : L[i] + "\u00b7" + L[i + 1]; }
 };
 function fmt(key, v) {
@@ -598,6 +604,7 @@ function after(key) {
   if (key === "hm_mask" || key === "hm_scale" || key === "hm_key") drawKeys();
   if (/^hm_|^latch$/.test(key)) applyNA();
   if (/^mg_|^latch$/.test(key)) applyMgNA();
+  if (/^sp_|^latch$/.test(key)) applySpNA();
   if (key === "engine") showEngine();
   if (key === "mode") modeChanged();
   if (key === "vf_vowel" || key === "vf_tract" || key === "vf_peak") drawVowel();
@@ -741,6 +748,48 @@ function buildMangler() {
   applyMgNA();
 }
 
+/* ---------- Spectral: the vocoder with a synth carrier (Carrier, Envelope, Pitch / Harmony, Freeze / Output) */
+/* which Spectral controls do something now (dimmed ones still turn) */
+var SP_ACTS = {
+  latch: function (g) { return g("sp_harmony") === 7; },                       /* MIDI Pads */
+  sp_root: function (g) { return g("sp_retune") > 0.005; }, sp_scale: function (g) { return g("sp_retune") > 0.005; },
+  sp_speed: function (g) { return g("sp_retune") > 0.005; },
+  sp_blur: function (g) { return g("sp_freeze") === 0; }                        /* a frozen envelope is not smeared */
+};
+function applySpNA() {
+  var get = function (k) { return VAL[k]; };
+  Object.keys(SP_ACTS).forEach(function (k) {
+    var c = CTL[k];
+    var off = VAL[k] === undefined ? false : SP_ACTS[k](get) === false;
+    (c && c.boxes || []).forEach(function (bx) { if (bx && bx.closest && bx.closest("#gridS")) { bx.classList.toggle("dim", off); bx.title = off ? "Does nothing with the current settings (it still turns)" : ""; } });
+  });
+}
+function buildSpectral() {
+  var grid = document.getElementById("gridS"), p;
+  p = panel(grid, "p-synth", "CARRIER");
+  group(p, "", ["sp_character"]);
+  group(p, "SHAPE  ·  COLOR", ["sp_shape", "sp_color"], true);
+  group(p, "STEREO", ["sp_detune", "sp_width"], true);
+  el("div", "foot", p, "Fifteen Characters in three families: Natural (Unison, Choral, Contour, Oracle), Synthetic (Poly-Sync, Pulsar, Harmonic, Vocoid, Droid, Mecha) and Texture (Corrupt, Static, Liquid, Alloy, Data). Shape and Color are each Character's own two macros.");
+  p = panel(grid, "p-filter", "ENVELOPE");
+  group(p, "", ["sp_formant", "sp_resolution", "sp_tilt"], true);
+  group(p, "", ["sp_blur", "sp_breath"], true);
+  el("div", "foot", p, "Your voice's spectral envelope, put on the carrier. Resolution: from a broad tilt to every formant. Formant moves it up or down; Tilt brightens or darkens it; Blur smears it over time; Breath plays noise for the unvoiced sounds.");
+  p = panel(grid, "p-pitch", "PITCH  ·  HARMONY");
+  group(p, "", ["sp_root", "sp_scale"]);
+  group(p, "RETUNE", ["sp_retune", "sp_speed", "sp_pitch"], true);
+  group(p, "", ["sp_harmony", "latch"]);
+  el("div", "foot", p, "Retune: how much of the way to the nearest scale note the carrier goes; Speed: how fast. Harmony adds up to three more voices; MIDI Pads plays the pads you hold instead.");
+  p = panel(grid, "p-util", "FREEZE  ·  OUTPUT");
+  group(p, "", ["sp_freeze"]);
+  group(p, "", ["sp_mix", "sp_volume", "hm_mic_gate"], true);
+  group(p, "LOOPER", ["freeze_rec", "freeze", "freeze_len"]);
+  loopSaveButton(p);
+  group(p, "AUDITION", ["demo"]);
+  el("div", "foot", p, "Freeze Hold keeps the envelope and the pitch (the carrier drones on); 1/16 to 1/1 (a bar) take a new snapshot on the beat. Presets: the strip above (Default: ours; Imported and your own banks: what you saved).");
+  applySpNA();
+}
+
 /* ---------- Vocoder: Voice, Pitch, Space / Gate / Freeze. The five mode knobs are named per mode, as on the Move. */
 var MACROS = {
   Robot: ["Shift", "Noise", "Ensemble", "Beauty", "Glide"], Snap: ["Formant", "Sens", "Vibrato", "Retune", "Beauty"],
@@ -769,7 +818,7 @@ function modeChanged() {
     if (!CTL[k]) return;
     var on = ACTS[k].indexOf(mode) >= 0;
     CTL[k].boxes.forEach(function (b) {
-      if (!b || b.closest("#gridR") || b.closest("#gridM")) return;     /* (Latch also sits on Resynth's and Mangler's panels) */
+      if (!b || b.closest("#gridR") || b.closest("#gridM") || b.closest("#gridS")) return;     /* (Latch also sits on Resynth's, Mangler's and Spectral's panels) */
       b.classList.toggle("dim", !on);
       b.title = on ? "" : "Does nothing in " + mode;
     });
@@ -831,14 +880,15 @@ function buildVoiceFX() {
 /* ---------- the engine tabs: which panels and header items show */
 function showEngine() {
   var e = VAL.engine | 0;
-  ["gridV", "gridF", "gridR", "gridM"].forEach(function (id, i) { document.getElementById(id).classList.toggle("hide", i !== e); });
+  ["gridV", "gridF", "gridR", "gridM", "gridS"].forEach(function (id, i) { document.getElementById(id).classList.toggle("hide", i !== e); });
   [].forEach.call(document.querySelectorAll("#tabs button"), function (b) { b.classList.toggle("on", b.getAttribute("data-e") === (META.engine ? META.engine.options[e] : "")); });
   var be = document.getElementById("brandE");
-  be.textContent = ["VOCODER", "SYNTH VOICE", "RESYNTH", "MANGLER"][e] || "";
-  be.style.color = ["#ffb454", "#ff86bf", "#7cc7ff", "#9be28a"][e] || "";
-  document.getElementById("bankSeg").classList.toggle("hide", e !== 2 && e !== 3);
-  document.getElementById("bankbar").classList.toggle("hide", e !== 2 && e !== 3);
-  document.getElementById("drop").classList.toggle("hide", e !== 2 && e !== 3);
+  be.textContent = ["VOCODER", "SYNTH VOICE", "RESYNTH", "MANGLER", "SPECTRAL"][e] || "";
+  be.style.color = ["#ffb454", "#ff86bf", "#7cc7ff", "#9be28a", "#b79bff"][e] || "";
+  document.getElementById("bankSeg").classList.toggle("hide", e < 2);
+  document.getElementById("bankbar").classList.toggle("hide", e < 2);
+  document.getElementById("drop").classList.toggle("hide", e !== 2 && e !== 3);          /* Spectral imports no other product's files */
+  document.getElementById("bkImport").classList.toggle("hide", e !== 2 && e !== 3);
   if (e === 2 || e === 3) {                    /* each engine takes its own file type: .baby for Resynth, .preset for Mangler */
     var x = presetExt(), nm = e === 3 ? "Mangler" : "Resynth", src = e === 3 ? "Devious Machines PitchMonster" : "Baby Audio Humanoid";
     document.getElementById("file").accept = x; document.getElementById("bkFile").accept = x;
@@ -1038,7 +1088,7 @@ function mineOnly(files) {
     " (switch engine for " + (x === ".baby" ? ".preset" : ".baby") + ").", ok.length === 0);
   return ok;
 }
-function engineName() { return (VAL.engine | 0) === 3 ? "mangler" : "resynth"; }
+function engineName() { var e = VAL.engine | 0; return e === 4 ? "spectral" : e === 3 ? "mangler" : "resynth"; }
 function bankMsg(text, bad) {
   var m = document.getElementById("bankMsg");
   m.textContent = text; m.classList.toggle("bad", !!bad);
@@ -1156,7 +1206,7 @@ function incoming(key, v) {
 }
 function start(cp) {
   cp.forEach(function (c) { if (c && c.key) META[c.key] = c; });
-  buildResynth(); buildVocoder(); buildVoiceFX(); buildMangler();
+  buildResynth(); buildVocoder(); buildVoiceFX(); buildMangler(); buildSpectral();
   if (META.engine) VAL.engine = META.engine.default | 0;
   if (META.mode) VAL.mode = META.mode.default | 0;
   after("engine"); modeChanged();
