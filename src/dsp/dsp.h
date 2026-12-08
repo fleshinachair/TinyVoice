@@ -307,6 +307,33 @@ void dsp_process_block_f(vt_t *vt, float *lr_inout, int frames);
 int dsp_set_param(vt_t *vt, const char *key, const char *val);
 int dsp_get_param(vt_t *vt, const char *key, char *buf, int buf_len);
 
+/*
+ * Params and presets without text, for a host whose controls live on another thread: it resolves names and parses
+ * numbers there and hands the audio thread plain values. Nothing here reads or formats a string.
+ *
+ * dsp_set_value writes param `id` (vt_param_id) as dsp_set_param does: an enum takes the option index (rounded and
+ * clamped), a float is clamped, and a knob the current mode does not use is ignored the same way. Returns 0, or -1 for an
+ * unknown id, a value that is not finite, and Engine, Bank and Preset (engine, rs_bank, rs_preset), which look presets up
+ * by name: change those with a patch.
+ *
+ * A patch is a whole sound captured as numbers: every saved param, each mode's knobs, the Resynth wavetable and the
+ * Mangler's chord slots. Make one off the audio thread (set an instance up by text, or load a preset into it, then
+ * capture it into dsp_patch_size() bytes of your own) and apply it on the audio thread to any instance. Performance
+ * toggles (the looper, Demo) are left as they are.
+ */
+typedef struct vt_patch vt_patch_t;
+int    dsp_set_value(vt_t *vt, int id, float value);
+size_t dsp_patch_size(void);
+void   dsp_patch_capture(const vt_t *vt, vt_patch_t *out);
+void   dsp_patch_apply(vt_t *vt, const vt_patch_t *patch);
+float  dsp_patch_value(const vt_patch_t *patch, int id);      /* 0 for an unknown id */
+
+/* The pitch readout after the last block, as plain numbers (the "pitch", "target" and "cents" params as floats):
+ * the tracked input pitch in Hz (0 = unvoiced or nothing tracked), the note it is being tuned or shifted to in Hz
+ * (0 = none) and the input's error from it in cents. Any pointer may be NULL. Call it on the thread that processes
+ * audio. */
+void dsp_get_pitch_status(const vt_t *vt, float *detected_hz, float *target_hz, float *cents_error);
+
 /* Raw 3-byte-or-less MIDI (status, d1, d2). Drives the carrier synth.
  * Channel messages on any channel but the one set by dsp_set_midi_channel
  * are ignored (counted for "diag"). */

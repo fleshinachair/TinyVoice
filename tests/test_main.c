@@ -4608,6 +4608,7 @@ static void test_snap_space_age(void)
 #include "spectral_tests.inc"
 #include "bankmgr_tests.inc"
 #include "loopsave_tests.inc"
+#include "patch_tests.inc"
 
 int main(void)
 {
@@ -4773,6 +4774,9 @@ int main(void)
     RUN(test_headroom);
     RUN(test_output_stage);
     RUN(test_all_modes_numeric_safety);
+    RUN(test_set_value);
+    RUN(test_patches);
+    RUN(test_pitch_status);
 
     CHECK(g_live_allocs == 0);   /* global leak check after everything */
 

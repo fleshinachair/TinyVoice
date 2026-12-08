@@ -1128,6 +1128,77 @@ static void sync_key_scale(vt_t *vt, int id)
 
 static int set_param(vt_t *vt, const char *key, const char *val);
 
+/* A knob that does nothing in the current mode (vt_param_acts: Key, Scale,
+ * Retune, Glide, Beauty) ignores turns, so its stored value waits unchanged
+ * for the next mode that uses it. A restored state or config still sets it
+ * (it may come before "mode" in the object), and so does any write in the
+ * first second after load, in case the host restores a set key by key. */
+static int knob_ignored(const vt_t *vt, int id)
+{
+    return !vt->restoring && vt->warm_samples >= vt->sample_rate && !vt_param_acts(id, (int)vt->p[VT_P_MODE]);
+}
+
+/* What a write to a knob does to the Demo before the value lands. */
+static void knob_touched(vt_t *vt, int id)
+{
+    /* The screen shows the tour's values only while it runs: switching Demo or the engine ends that at once, so the
+     * very next read of a knob is the user's own. */
+    if (id == VT_P_DEMO || id == VT_P_ENGINE) vt->disp_on = 0;
+    /* A hand on a knob the tour is turning (the host writes the knob it was turned from the value it was SHOWING, so
+     * the player takes over from where the dial was) or on the preset browser: the tour steps aside. Demo goes Off,
+     * the value written is the user's, and every other knob is back on the user's own value. A state restore is not
+     * a hand; neither is a knob the tour leaves alone (Breath, Attack, Release). */
+    /* A hand on Resynth (a knob, or the Presets page) pins its Demo tour on the preset it is playing. */
+    if (!vt->restoring && vt->demo_active && (id == VT_P_RS_PRESET || id == VT_P_RS_BANK || (id >= VT_P_HM_FIRST && id <= VT_P_HM_WAVE) || (id >= VT_P_MG_FIRST && id <= VT_P_MG_LAST) ||
+                                                 (id >= VT_P_SP_FIRST && id <= VT_P_SP_LAST)))
+        vt->demo_pinned = 1;
+    if (!vt->restoring && vt->disp_on && vt->demo_active && tour_moves(id)) {
+        vt->p[VT_P_DEMO] = 0.0f;
+        vt->disp_on = 0;
+    }
+}
+
+/* An enum takes option `i`, already in range. */
+static void write_option(vt_t *vt, int id, int i)
+{
+    vt->p[id] = (float)i;
+    if (id == VT_P_MODE) { if (vt->demo_active) vt->demo_pinned = 1; macros_follow_mode(vt); }   /* stop the tour here */
+}
+
+/* A finite value for any float param but the Resynth preset browser's index. */
+static int write_number(vt_t *vt, int id, float f)
+{
+    const vt_param_def *d = &k_params[id];
+    if (id == VT_P_VF_PRESET) {                                   /* the browser writes an index: load that preset into the eight knobs */
+        const vt_preset *ps = vt_preset_get(VT_ENGINE_VOICEFX, (int)lroundf(clampf(f, d->min, d->max)));
+        if (!ps) return -1;
+        vt->p[VT_P_VF_PRESET] = (float)(int)lroundf(clampf(f, d->min, d->max));
+        for (int k = 0; k < VT_PRESET_VALUES; k++) vt->p[VT_P_VF_VOWEL + k] = ps->v[k];
+        return 0;
+    }
+    vt->p[id] = clampf(f, d->min, d->max);
+    if ((id == VT_P_CHAR4 || id == VT_P_CHAR5) && !vt->restoring) {     /* an alias moves the param it stands for */
+        const int a = slot_alias((int)vt->p[VT_P_MODE], id);
+        if (a >= 0) vt->p[a] = k_params[a].min + vt->p[id] * (k_params[a].max - k_params[a].min);
+    }
+    return 0;
+}
+
+int dsp_set_value(vt_t *vt, int id, float value)
+{
+    if (!vt || id < 0 || id >= VT_P_COUNT || !isfinite(value)) return -1;
+    if (id == VT_P_ENGINE || id == VT_P_RS_BANK || id == VT_P_RS_PRESET) return -1;
+    if (knob_ignored(vt, id)) return 0;
+    knob_touched(vt, id);
+    const vt_param_def *d = &k_params[id];
+    const float was = vt->p[id];
+    if (d->type != VT_PTYPE_ENUM) { if (write_number(vt, id, value) != 0) return -1; }
+    else write_option(vt, id, (int)lroundf(clampf(value, 0.0f, (float)(d->num_options - 1))));
+    /* a hand on Key or Scale carries to the other engines, as through dsp_set_param */
+    if (key_scale_id(d->key) >= 0 && !vt->restoring && vt->warm_samples >= vt->sample_rate && vt->p[id] != was) sync_key_scale(vt, id);
+    return 0;
+}
+
 int dsp_set_param(vt_t *vt, const char *key, const char *val)
 {
     if (!vt || !key || !val) return -1;
@@ -1201,31 +1272,11 @@ static int set_param(vt_t *vt, const char *key, const char *val)
     if (id < 0) return -1;
     const vt_param_def *d = &k_params[id];
 
-    /* A knob that does nothing in the current mode (vt_param_acts: Key, Scale,
-     * Retune, Glide, Beauty) ignores turns, so its stored value waits unchanged
-     * for the next mode that uses it. A restored state or config still sets it
-     * (it may come before "mode" in the object), and so does any write in the
-     * first second after load, in case the host restores a set key by key. */
-    if (!vt->restoring && vt->warm_samples >= vt->sample_rate && !vt_param_acts(id, (int)vt->p[VT_P_MODE])) return 0;
-
-    /* The screen shows the tour's values only while it runs: switching Demo or the engine ends that at once, so the
-     * very next read of a knob is the user's own. */
-    if (id == VT_P_DEMO || id == VT_P_ENGINE) vt->disp_on = 0;
+    if (knob_ignored(vt, id)) return 0;
+    knob_touched(vt, id);
     if (id == VT_P_ENGINE) {                     /* the Presets page lists the new engine's banks: its place by name (Default if this engine lacks that bank) */
         vt->rs_find = 1;
         if (!vt->restoring && !vt->rs_bank_want[0]) snprintf(vt->rs_bank_want, sizeof vt->rs_bank_want, "%s", vt->rs_bank_cur);
-    }
-    /* A hand on a knob the tour is turning (the host writes the knob it was turned from the value it was SHOWING, so
-     * the player takes over from where the dial was) or on the preset browser: the tour steps aside. Demo goes Off,
-     * the value written is the user's, and every other knob is back on the user's own value. A state restore is not
-     * a hand; neither is a knob the tour leaves alone (Breath, Attack, Release). */
-    /* A hand on Resynth (a knob, or the Presets page) pins its Demo tour on the preset it is playing. */
-    if (!vt->restoring && vt->demo_active && (id == VT_P_RS_PRESET || id == VT_P_RS_BANK || (id >= VT_P_HM_FIRST && id <= VT_P_HM_WAVE) || (id >= VT_P_MG_FIRST && id <= VT_P_MG_LAST) ||
-                                                 (id >= VT_P_SP_FIRST && id <= VT_P_SP_LAST)))
-        vt->demo_pinned = 1;
-    if (!vt->restoring && vt->disp_on && vt->demo_active && tour_moves(id)) {
-        vt->p[VT_P_DEMO] = 0.0f;
-        vt->disp_on = 0;
     }
 
     if (id == VT_P_RS_BANK) {     /* a new list starts at the preset you have loaded if it is in it, else at its first (nothing is loaded) */
@@ -1252,27 +1303,16 @@ static int set_param(vt_t *vt, const char *key, const char *val)
         else if (strcmp(val, "Rec") == 0) { vt->p[VT_P_FREEZE_REC] = 1.0f; return 0; }
     }
     if (d->type == VT_PTYPE_ENUM) {
-        for (int i = 0; i < d->num_options; i++) {
-            if (strcmp(d->options[i], val) == 0) {
-                vt->p[id] = (float)i;
-                if (id == VT_P_MODE) { if (vt->demo_active) vt->demo_pinned = 1; macros_follow_mode(vt); }   /* stop the tour here */
-                return 0;
-            }
-        }
-        for (int i = 0; i < d->num_options; i++) {                    /* the host's own spelling of an option (case aside) */
-            if (ieq(d->options[i], val)) {
-                vt->p[id] = (float)i;
-                if (id == VT_P_MODE) { if (vt->demo_active) vt->demo_pinned = 1; macros_follow_mode(vt); }
-                return 0;
-            }
-        }
+        for (int i = 0; i < d->num_options; i++)
+            if (strcmp(d->options[i], val) == 0) { write_option(vt, id, i); return 0; }
+        for (int i = 0; i < d->num_options; i++)                      /* the host's own spelling of an option (case aside) */
+            if (ieq(d->options[i], val)) { write_option(vt, id, i); return 0; }
         char *end;
         long idx = strtol(val, &end, 10);
         if (end == val || *end != '\0') return -1;
         if (idx < 0) idx = 0;
         if (idx >= d->num_options) idx = d->num_options - 1;
-        vt->p[id] = (float)idx;
-        if (id == VT_P_MODE) { if (vt->demo_active) vt->demo_pinned = 1; macros_follow_mode(vt); }
+        write_option(vt, id, (int)idx);
         return 0;
     }
 
@@ -1288,19 +1328,84 @@ static int set_param(vt_t *vt, const char *key, const char *val)
         vt->p[VT_P_RS_PRESET] = (float)i;
         return 0;
     }
-    if (id == VT_P_VF_PRESET) {                                   /* the browser writes an index: load that preset into the eight knobs */
-        const vt_preset *ps = vt_preset_get(VT_ENGINE_VOICEFX, (int)lroundf(clampf(f, d->min, d->max)));
-        if (!ps) return -1;
-        vt->p[VT_P_VF_PRESET] = (float)(int)lroundf(clampf(f, d->min, d->max));
-        for (int k = 0; k < VT_PRESET_VALUES; k++) vt->p[VT_P_VF_VOWEL + k] = ps->v[k];
-        return 0;
-    }
-    vt->p[id] = clampf(f, d->min, d->max);
-    if ((id == VT_P_CHAR4 || id == VT_P_CHAR5) && !vt->restoring) {     /* an alias moves the param it stands for */
-        const int a = slot_alias((int)vt->p[VT_P_MODE], id);
-        if (a >= 0) vt->p[a] = k_params[a].min + vt->p[id] * (k_params[a].max - k_params[a].min);
-    }
-    return 0;
+    return write_number(vt, id, f);
+}
+
+/* ------------------------------------------------------------------ patches */
+
+struct vt_patch {
+    float p[VT_P_COUNT];
+    float macro_store[VT_MODE_COUNT][VT_MACROS];
+    int   macro_mode, gate_mem;
+    float hm_wt[VT_HM_WT_N];
+    int   hm_wt_valid, hm_wt_len;
+    char  hm_wt_str[VT_HM_WT_STR];     /* copied along with the samples, so "state" reads back */
+    int   chord[8][MG_MAX_NOTES], chord_n[8];
+    sp_pv sp_pvoice[SP_VOICES];         /* Spectral's preset voices, EQ and movement ("sp_voices", "sp_eq", "sp_mod") */
+    int   sp_npv;
+    float sp_eq[SP_EQ_BANDS];
+    sp_mod sp_mv;
+};
+
+size_t dsp_patch_size(void)
+{
+    return sizeof(struct vt_patch);
+}
+
+void dsp_patch_capture(const vt_t *vt, vt_patch_t *out)
+{
+    if (!vt || !out) return;
+    memcpy(out->p, vt->p, sizeof out->p);
+    memcpy(out->macro_store, vt->macro_store, sizeof out->macro_store);
+    out->macro_mode = vt->macro_mode;
+    out->gate_mem = vt->gate_mem;
+    memcpy(out->hm_wt, vt->hm_wt, sizeof out->hm_wt);
+    out->hm_wt_valid = vt->hm_wt_valid;
+    out->hm_wt_len = vt->hm_wt_len;
+    memcpy(out->hm_wt_str, vt->hm_wt_str, sizeof out->hm_wt_str);
+    memcpy(out->chord, vt->mg.chord, sizeof out->chord);
+    memcpy(out->chord_n, vt->mg.chord_n, sizeof out->chord_n);
+    memcpy(out->sp_pvoice, vt->sp_pvoice, sizeof out->sp_pvoice);
+    out->sp_npv = vt->sp_npv;
+    memcpy(out->sp_eq, vt->sp_eq, sizeof out->sp_eq);
+    out->sp_mv = vt->sp_mv;
+}
+
+void dsp_patch_apply(vt_t *vt, const vt_patch_t *patch)
+{
+    if (!vt || !patch) return;
+    for (int i = 0; i < VT_P_COUNT; i++)
+        if (!k_params[i].transient) vt->p[i] = patch->p[i];
+    memcpy(vt->macro_store, patch->macro_store, sizeof vt->macro_store);
+    vt->macro_mode = patch->macro_mode;
+    vt->gate_mem = patch->gate_mem;
+    memcpy(vt->hm_wt, patch->hm_wt, sizeof vt->hm_wt);
+    vt->hm_wt_valid = patch->hm_wt_valid;
+    vt->hm_wt_len = patch->hm_wt_len;
+    memcpy(vt->hm_wt_str, patch->hm_wt_str, sizeof vt->hm_wt_str);
+    vt->hm_wt_gen++;                                  /* hm_sync rebuilds the wave if this one is in use */
+    for (int s = 0; s < 8; s++) mg_set_chord(&vt->mg, s, patch->chord[s], patch->chord_n[s]);
+    memcpy(vt->sp_pvoice, patch->sp_pvoice, sizeof vt->sp_pvoice);
+    vt->sp_npv = patch->sp_npv;
+    memcpy(vt->sp_eq, patch->sp_eq, sizeof vt->sp_eq);
+    vt->sp_mv = patch->sp_mv;
+    /* the sound did not come from a place on the Presets page */
+    vt->rs_name[0] = '\0';
+    vt->rs_bank_want[0] = '\0';
+    vt->rs_find = 0;
+    vt->disp_on = 0;
+}
+
+float dsp_patch_value(const vt_patch_t *patch, int id)
+{
+    return patch && id >= 0 && id < VT_P_COUNT ? patch->p[id] : 0.0f;
+}
+
+void dsp_get_pitch_status(const vt_t *vt, float *detected_hz, float *target_hz, float *cents_error)
+{
+    if (detected_hz) *detected_hz = vt ? vt->viz_f0 : 0.0f;
+    if (target_hz) *target_hz = vt ? vt->viz_target : 0.0f;
+    if (cents_error) *cents_error = vt ? vt->viz_cents : 0.0f;
 }
 
 int dsp_get_param(vt_t *vt, const char *key, char *buf, int buf_len)
