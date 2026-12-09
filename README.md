@@ -2,7 +2,7 @@
 
 **A vocal sound-design box for Ableton Move: five engines in one audio FX module.** Sing or talk into the Move and turn your voice into a robot, a talkbox, a choir or a bank of pitch-shifted copies of yourself, or play a synth through it and give the synth a voice. It has no delay or reverb of its own: the Schwung chain has those.
 
-TinyVoice is an audio FX module for [Schwung](https://github.com/charlesvestal/schwung). **v1.5.1 is a public preview (beta)**: it runs well on a Move, but it was tuned on synthetic voices and a built-in mic, not across lots of singers. See [Known limitations](#known-limitations).
+TinyVoice is an audio FX module for [Schwung](https://github.com/charlesvestal/schwung). **v1.6.0 is a public preview (beta)**: it runs well on a Move, but it was tuned on synthetic voices and a built-in mic, not across lots of singers. See [Known limitations](#known-limitations).
 
 Pick the engine on the module's first page (the **Mode** list) or from the tabs of the Remote UI. Each engine has its own controls, and switching costs nothing.
 
@@ -54,7 +54,7 @@ bash scripts/smoke_on_device.sh   # runs the installed library on the Move and t
 
 ## Performance
 
-One allocation when the module is created, none while audio runs. Measured on a Move (the block is 128 frames, about 2.9 ms; the host allows about 2.3 ms): Synth Voice about 0.12 ms, the vocoder modes 0.1–0.55 ms, Resynth about 0.7 ms, Mangler with 16 voices about 0.56 ms. Spectral with four voices about 1.0 ms. Output is held under a −6.1 dBFS ceiling. The C builds with `-Wall -Wextra -Werror -pedantic` and the host test suite (millions of checks, clean under UBSan) must stay green.
+One allocation when the module is created, none while audio runs. Measured on a Move (the block is 128 frames, about 2.9 ms, of which the module has about 1.0 ms): Synth Voice about 0.12 ms, the vocoder modes 0.1–0.55 ms, Resynth about 0.6 ms, Mangler with 16 voices about 0.56 ms, Spectral with four voices about 0.8 ms. The output gets +6 dB into a look-ahead limiter at −1 dBFS, so it sits level with the synths beside it: leave the track volume at 0 dB, or the Move clips it. The C builds with `-Wall -Wextra -Werror -pedantic` and the host test suite (millions of checks, clean under UBSan) must stay green.
 
 ## More
 

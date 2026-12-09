@@ -278,7 +278,7 @@ def line(o): return json.dumps(o, separators=(", ", ": "))
 out = []
 a = out.append
 a("{")
-for k, v in [("id", "tinyvoice"), ("name", "TinyVoice"), ("abbrev", "TVO"), ("version", "1.5.1"),
+for k, v in [("id", "tinyvoice"), ("name", "TinyVoice"), ("abbrev", "TVO"), ("version", "1.6.0"),
              ("description", "Five engines for the voice: a 13-mode vocoder and voice transformer (Robot, Snap, Chords, Prism, Tape, Nightcall, Scream, Dalek, HardTune, Harmony, Walkie, Morph, Double), Synth Voice (gives a synth a voice with vowel formants; one page, presets) Resynth (hard tuning and harmonic resynthesis with a wavetable synth; imports the reference presets) Mangler (a multi-voice pitch and formant shifter: unison, spread, chords from the pads, a filter) and Spectral (an LPC vocoder with 15 synth carriers: your voice's envelope on a synth, retuned, in harmony, frozen on the beat)"),
              ("author", "Mat Taylor"), ("dsp", "tinyvoice.so"), ("api_version", 2), ("component_type", "audio_fx")]:
     a("    %s: %s," % (json.dumps(k), json.dumps(v)))
